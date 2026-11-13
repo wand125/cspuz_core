@@ -10,6 +10,11 @@ fn cpp17_build() -> cc::Build {
         ret.flag("-std=c++17");
     }
 
+    if env::var("TARGET").unwrap().ends_with("windows-gnu") {
+        // cc 1.2 emits a dynamic stdc++ dependency by default. Select the archive
+        // explicitly so downstream Rust executables do not need a MinGW DLL.
+        ret.cpp_link_stdlib(None);
+    }
     ret
 }
 
@@ -98,5 +103,20 @@ fn main() {
 
     if env::var("CARGO_FEATURE_BACKEND_CADICAL").is_ok() {
         build_cadical();
+    }
+    if env::var("TARGET").unwrap().ends_with("windows-gnu") {
+        let archive = cc::Build::new()
+            .cpp(true)
+            .get_compiler()
+            .to_command()
+            .arg("-print-file-name=libstdc++.a")
+            .output()
+            .expect("locate MinGW static C++ runtime");
+        assert!(archive.status.success(), "locate MinGW static C++ runtime");
+        let archive = String::from_utf8(archive.stdout).unwrap();
+        let archive = std::path::Path::new(archive.trim());
+        assert!(archive.is_absolute() && archive.is_file(), "MinGW libstdc++.a not found");
+        println!("cargo:rustc-link-search=native={}", archive.parent().unwrap().display());
+        println!("cargo:rustc-link-lib=static=stdc++");
     }
 }

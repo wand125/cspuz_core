@@ -1,0 +1,53 @@
+generated-backbite-21 before 0 2.564721s
+generated-backbite-21 after 0 2.990675s
+generated-backbite-21 before 1 2.565869s
+generated-backbite-21 after 1 2.624712s
+generated-backbite-21 before 2 2.590141s
+generated-backbite-21 after 2 2.570132s
+generated-backbite-21 before 3 2.671785s
+generated-backbite-21 after 3 2.730242s
+generated-backbite-21 before 4 2.540083s
+generated-backbite-21 after 4 2.617149s
+generated-backbite-21 before 5 2.558854s
+generated-backbite-21 after 5 2.522093s
+generated-backbite-21 before 6 2.551580s
+generated-backbite-21 after 6 2.557876s
+generated-backbite-21 before 7 2.577168s
+generated-backbite-21 after 7 2.621847s
+generated-backbite-21 before 8 2.571791s
+generated-backbite-21 after 8 2.546484s
+generated-backbite-21 before 9 2.571069s
+generated-backbite-21 after 9 2.566907s
+generated-backbite-21 before 10 2.630968s
+generated-backbite-21 after 10 2.594881s
+generated-backbite-21 before 11 2.562904s
+generated-backbite-21 after 11 2.527802s
+generated-backbite-21 before 12 2.586873s
+generated-backbite-21 after 12 2.570656s
+generated-backbite-21 before 13 2.595329s
+generated-backbite-21 after 13 2.597832s
+generated-backbite-21 before 14 2.587524s
+generated-backbite-21 after 14 2.571242s
+generated-backbite-21 before 15 2.548566s
+generated-backbite-21 after 15 2.593502s
+{'board': 'generated-backbite-21', 'wall_medians': {'before': 2.571791124995798, 'after': 2.5712424170051236}, 'change_percent': -0.021335635905317396, 'driver_medians': {'before': 2.566, 'after': 2.566}, 'driver_change_percent': 0.0}
+generated-backbite-42 before 0 2.740971s
+generated-backbite-42 after 0 2.731413s
+generated-backbite-42 before 1 2.701956s
+generated-backbite-42 after 1 2.681630s
+generated-backbite-42 before 2 2.719639s
+generated-backbite-42 after 2 2.820931s
+Waiting for load: (20.84716796875, 9.81103515625, 7.48095703125)
+Waiting for load: (16.93017578125, 9.49169921875, 7.40771484375)
+Waiting for load: (14.87890625, 9.4150390625, 7.4169921875)
+Waiting for load: (12.4736328125, 9.1494140625, 7.3564453125)
+Waiting for load: (10.36279296875, 8.8466796875, 7.279296875)
+Waiting for load: (10.97314453125, 9.02490234375, 7.3681640625)
+Waiting for load: (12.00927734375, 9.31005859375, 7.49609375)
+Waiting for load: (10.22900390625, 9.048828125, 7.4345703125)
+Waiting for load: (8.79931640625, 8.78564453125, 7.3681640625)
+Waiting for load: (14.35302734375, 10.083984375, 7.859375)
+Waiting for load: (13.80322265625, 10.17578125, 7.9306640625)
+Waiting for load: (16.60888671875, 11.0595703125, 8.28955078125)
+Waiting for load: (14.91259765625, 10.98291015625, 8.31201171875)
+Waiting for load: (12.26708984375, 10.5908203125, 8.21875)

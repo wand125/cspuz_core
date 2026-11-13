@@ -1,0 +1,128 @@
+[
+  {
+    "name": "generated-lanes-20",
+    "threads": "1",
+    "outputs": {
+      "before": {
+        "code": 0,
+        "stdout": "transform: id\ncubes: 0 (generated in 382.709\u00b5s)\nsolutions completed while splitting: 1\nbalance: total est -0.000e0, largest cube 0.000e0 (0.0% of total, limit 25.0%; mean -0.000e0, largest = 0.0x mean)\nfirst solution: elapsed 0.000 s\nsolutions (up to 2): 1\nshared clauses: 0\ncubes solved: 0 (steals: 0, parent cutoffs: 0, overrun splits: 0, budget re-splits: 0, total nodes: 0, discarded cpu: 0.000s)\ndfs prefilter: tried 0, closed 0, solutions-found 0, budget-exhausted 0, time 0.000 s, dfs-splits 0, dfs-split-children 0\ntotal cpu (sum of cube times): 0.000s\nelapsed: 2.140s\nthreads: 1\n",
+        "stderr": "",
+        "sha256": "2cfb7a48676d5e2041052b1417b134e8fb450a1a64f8545a9454c4046d97c7c2"
+      },
+      "after": {
+        "code": 0,
+        "stdout": "transform: id\ncubes: 0 (generated in 322.625\u00b5s)\nsolutions completed while splitting: 1\nbalance: total est -0.000e0, largest cube 0.000e0 (0.0% of total, limit 25.0%; mean -0.000e0, largest = 0.0x mean)\nfirst solution: elapsed 0.000 s\nsolutions (up to 2): 1\nshared clauses: 0\ncubes solved: 0 (steals: 0, parent cutoffs: 0, overrun splits: 0, budget re-splits: 0, total nodes: 0, discarded cpu: 0.000s)\ndfs prefilter: tried 0, closed 0, solutions-found 0, budget-exhausted 0, time 0.000 s, dfs-splits 0, dfs-split-children 0\ntotal cpu (sum of cube times): 0.000s\nelapsed: 2.221s\nthreads: 1\n",
+        "stderr": "",
+        "sha256": "f4e2b6417e669b37e6040b11565aa7cf02892387e08dc20702e17411fdf94c52"
+      }
+    },
+    "exit_equal": true,
+    "stdout_equal": true,
+    "stderr_equal": true
+  },
+  {
+    "name": "generated-lanes-20",
+    "threads": "4",
+    "outputs": {
+      "before": {
+        "code": 0,
+        "stdout": "transform: id\ncubes: 0 (generated in 155.333\u00b5s)\nsolutions completed while splitting: 1\nbalance: total est -0.000e0, largest cube 0.000e0 (0.0% of total, limit 6.2%; mean -0.000e0, largest = 0.0x mean)\nfirst solution: elapsed 0.000 s\nsolutions (up to 2): 1\nshared clauses: 0\ncubes solved: 0 (steals: 0, parent cutoffs: 0, overrun splits: 0, budget re-splits: 0, total nodes: 0, discarded cpu: 0.000s)\ndfs prefilter: tried 0, closed 0, solutions-found 0, budget-exhausted 0, time 0.000 s, dfs-splits 0, dfs-split-children 0\ntotal cpu (sum of cube times): 0.000s\nelapsed: 2.149s\nthreads: 4\n",
+        "stderr": "",
+        "sha256": "2cfb7a48676d5e2041052b1417b134e8fb450a1a64f8545a9454c4046d97c7c2"
+      },
+      "after": {
+        "code": 0,
+        "stdout": "transform: id\ncubes: 0 (generated in 130.500\u00b5s)\nsolutions completed while splitting: 1\nbalance: total est -0.000e0, largest cube 0.000e0 (0.0% of total, limit 6.2%; mean -0.000e0, largest = 0.0x mean)\nfirst solution: elapsed 0.000 s\nsolutions (up to 2): 1\nshared clauses: 0\ncubes solved: 0 (steals: 0, parent cutoffs: 0, overrun splits: 0, budget re-splits: 0, total nodes: 0, discarded cpu: 0.000s)\ndfs prefilter: tried 0, closed 0, solutions-found 0, budget-exhausted 0, time 0.000 s, dfs-splits 0, dfs-split-children 0\ntotal cpu (sum of cube times): 0.000s\nelapsed: 2.165s\nthreads: 4\n",
+        "stderr": "",
+        "sha256": "f4e2b6417e669b37e6040b11565aa7cf02892387e08dc20702e17411fdf94c52"
+      }
+    },
+    "exit_equal": true,
+    "stdout_equal": true,
+    "stderr_equal": true
+  },
+  {
+    "name": "handmade-cross",
+    "threads": "1",
+    "outputs": {
+      "before": {
+        "code": 1,
+        "stdout": "transform: id\ncubes: 0 (generated in 34.458\u00b5s)\nbalance: total est -0.000e0, largest cube 0.000e0 (0.0% of total, limit 25.0%; mean -0.000e0, largest = 0.0x mean)\nsolutions (up to 2): 0\nshared clauses: 0\ncubes solved: 0 (steals: 0, parent cutoffs: 0, overrun splits: 0, budget re-splits: 0, total nodes: 0, discarded cpu: 0.000s)\ndfs prefilter: tried 0, closed 0, solutions-found 0, budget-exhausted 0, time 0.000 s, dfs-splits 0, dfs-split-children 0\ntotal cpu (sum of cube times): 0.000s\nelapsed: 2.022s\nthreads: 1\n",
+        "stderr": "",
+        "sha256": "2cfb7a48676d5e2041052b1417b134e8fb450a1a64f8545a9454c4046d97c7c2"
+      },
+      "after": {
+        "code": 1,
+        "stdout": "transform: id\ncubes: 0 (generated in 36.333\u00b5s)\nbalance: total est -0.000e0, largest cube 0.000e0 (0.0% of total, limit 25.0%; mean -0.000e0, largest = 0.0x mean)\nsolutions (up to 2): 0\nshared clauses: 0\ncubes solved: 0 (steals: 0, parent cutoffs: 0, overrun splits: 0, budget re-splits: 0, total nodes: 0, discarded cpu: 0.000s)\ndfs prefilter: tried 0, closed 0, solutions-found 0, budget-exhausted 0, time 0.000 s, dfs-splits 0, dfs-split-children 0\ntotal cpu (sum of cube times): 0.000s\nelapsed: 2.144s\nthreads: 1\n",
+        "stderr": "",
+        "sha256": "f4e2b6417e669b37e6040b11565aa7cf02892387e08dc20702e17411fdf94c52"
+      }
+    },
+    "exit_equal": true,
+    "stdout_equal": true,
+    "stderr_equal": true
+  },
+  {
+    "name": "handmade-cross",
+    "threads": "4",
+    "outputs": {
+      "before": {
+        "code": 1,
+        "stdout": "transform: id\ncubes: 0 (generated in 38.000\u00b5s)\nbalance: total est -0.000e0, largest cube 0.000e0 (0.0% of total, limit 6.2%; mean -0.000e0, largest = 0.0x mean)\nsolutions (up to 2): 0\nshared clauses: 0\ncubes solved: 0 (steals: 0, parent cutoffs: 0, overrun splits: 0, budget re-splits: 0, total nodes: 0, discarded cpu: 0.000s)\ndfs prefilter: tried 0, closed 0, solutions-found 0, budget-exhausted 0, time 0.000 s, dfs-splits 0, dfs-split-children 0\ntotal cpu (sum of cube times): 0.000s\nelapsed: 2.137s\nthreads: 4\n",
+        "stderr": "",
+        "sha256": "2cfb7a48676d5e2041052b1417b134e8fb450a1a64f8545a9454c4046d97c7c2"
+      },
+      "after": {
+        "code": 1,
+        "stdout": "transform: id\ncubes: 0 (generated in 38.209\u00b5s)\nbalance: total est -0.000e0, largest cube 0.000e0 (0.0% of total, limit 6.2%; mean -0.000e0, largest = 0.0x mean)\nsolutions (up to 2): 0\nshared clauses: 0\ncubes solved: 0 (steals: 0, parent cutoffs: 0, overrun splits: 0, budget re-splits: 0, total nodes: 0, discarded cpu: 0.000s)\ndfs prefilter: tried 0, closed 0, solutions-found 0, budget-exhausted 0, time 0.000 s, dfs-splits 0, dfs-split-children 0\ntotal cpu (sum of cube times): 0.000s\nelapsed: 2.148s\nthreads: 4\n",
+        "stderr": "",
+        "sha256": "f4e2b6417e669b37e6040b11565aa7cf02892387e08dc20702e17411fdf94c52"
+      }
+    },
+    "exit_equal": true,
+    "stdout_equal": true,
+    "stderr_equal": true
+  },
+  {
+    "name": "invalid-recurse",
+    "threads": "1",
+    "outputs": {
+      "before": {
+        "code": 2,
+        "stdout": "",
+        "stderr": "--dfs-recurse requires a positive --dfs-budget or --dfs-ratio\n",
+        "sha256": "2cfb7a48676d5e2041052b1417b134e8fb450a1a64f8545a9454c4046d97c7c2"
+      },
+      "after": {
+        "code": 2,
+        "stdout": "",
+        "stderr": "--dfs-recurse requires a positive --dfs-budget or --dfs-ratio\n",
+        "sha256": "f4e2b6417e669b37e6040b11565aa7cf02892387e08dc20702e17411fdf94c52"
+      }
+    },
+    "exit_equal": true,
+    "stdout_equal": true,
+    "stderr_equal": true
+  },
+  {
+    "name": "invalid-recurse",
+    "threads": "4",
+    "outputs": {
+      "before": {
+        "code": 2,
+        "stdout": "",
+        "stderr": "--dfs-recurse requires a positive --dfs-budget or --dfs-ratio\n",
+        "sha256": "2cfb7a48676d5e2041052b1417b134e8fb450a1a64f8545a9454c4046d97c7c2"
+      },
+      "after": {
+        "code": 2,
+        "stdout": "",
+        "stderr": "--dfs-recurse requires a positive --dfs-budget or --dfs-ratio\n",
+        "sha256": "f4e2b6417e669b37e6040b11565aa7cf02892387e08dc20702e17411fdf94c52"
+      }
+    },
+    "exit_equal": true,
+    "stdout_equal": true,
+    "stderr_equal": true
+  }
+]

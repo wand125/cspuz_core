@@ -1,0 +1,110 @@
+Waiting for load: (12.1484375, 11.65869140625, 9.05224609375)
+Waiting for load: (10.5771484375, 11.33251953125, 8.98095703125)
+Waiting for load: (9.16943359375, 10.98779296875, 8.89892578125)
+Waiting for load: (8.64599609375, 10.77685546875, 8.859375)
+Waiting for load: (8.0654296875, 10.54248046875, 8.80859375)
+Waiting for load: (7.1640625, 10.22119140625, 8.7236328125)
+generated-backbite-21 before 0 2.586337s
+generated-backbite-21 after 0 2.593777s
+generated-backbite-21 before 1 2.563014s
+generated-backbite-21 after 1 2.612609s
+Waiting for load: (8.44873046875, 10.216796875, 8.76123046875)
+Waiting for load: (7.1923828125, 9.84716796875, 8.65380859375)
+Waiting for load: (7.02783203125, 9.70166015625, 8.62353515625)
+generated-backbite-21 before 2 2.498613s
+generated-backbite-21 after 2 2.551451s
+generated-backbite-21 before 3 2.564435s
+generated-backbite-21 after 3 2.497903s
+generated-backbite-21 before 4 2.985620s
+Waiting for load: (9.94873046875, 10.02880859375, 8.77197265625)
+Waiting for load: (8.40283203125, 9.68359375, 8.67041015625)
+generated-backbite-21 after 4 2.631117s
+generated-backbite-21 before 5 2.609818s
+generated-backbite-21 after 5 2.494783s
+generated-backbite-21 before 6 2.470140s
+generated-backbite-21 after 6 2.572549s
+generated-backbite-21 before 7 2.554502s
+generated-backbite-21 after 7 2.472797s
+generated-backbite-21 before 8 2.564745s
+generated-backbite-21 after 8 2.522715s
+generated-backbite-21 before 9 2.570542s
+generated-backbite-21 after 9 2.514917s
+generated-backbite-21 before 10 2.514019s
+generated-backbite-21 after 10 2.557006s
+generated-backbite-21 before 11 2.543862s
+generated-backbite-21 after 11 2.432315s
+generated-backbite-21 before 12 2.535700s
+generated-backbite-21 after 12 2.521227s
+generated-backbite-21 before 13 2.577196s
+generated-backbite-21 after 13 2.472127s
+generated-backbite-21 before 14 2.567376s
+generated-backbite-21 after 14 2.698900s
+generated-backbite-21 before 15 2.483169s
+generated-backbite-21 after 15 2.549541s
+{'board': 'generated-backbite-21', 'wall_medians': {'before': 2.5630144999886397, 'after': 2.522715250001056}, 'change_percent': -1.5723379632757495, 'driver_medians': {'before': 2.55, 'after': 2.514}, 'driver_change_percent': -1.4117647058823568}
+generated-backbite-42 before 0 2.607607s
+generated-backbite-42 after 0 2.749843s
+generated-backbite-42 before 1 2.699158s
+generated-backbite-42 after 1 2.557081s
+generated-backbite-42 before 2 2.746412s
+generated-backbite-42 after 2 2.691244s
+generated-backbite-42 before 3 2.683058s
+generated-backbite-42 after 3 2.664188s
+generated-backbite-42 before 4 2.675991s
+generated-backbite-42 after 4 2.705193s
+generated-backbite-42 before 5 2.732882s
+generated-backbite-42 after 5 2.716798s
+generated-backbite-42 before 6 2.799100s
+generated-backbite-42 after 6 2.670776s
+generated-backbite-42 before 7 2.840783s
+generated-backbite-42 after 7 2.674724s
+generated-backbite-42 before 8 2.603980s
+generated-backbite-42 after 8 2.684775s
+generated-backbite-42 before 9 2.791459s
+generated-backbite-42 after 9 2.679398s
+generated-backbite-42 before 10 2.719388s
+generated-backbite-42 after 10 2.716032s
+generated-backbite-42 before 11 2.708906s
+generated-backbite-42 after 11 2.664673s
+generated-backbite-42 before 12 2.735762s
+generated-backbite-42 after 12 2.665910s
+generated-backbite-42 before 13 2.598537s
+generated-backbite-42 after 13 2.732771s
+generated-backbite-42 before 14 2.684547s
+generated-backbite-42 after 14 2.723744s
+generated-backbite-42 before 15 2.717945s
+generated-backbite-42 after 15 2.703367s
+{'board': 'generated-backbite-42', 'wall_medians': {'before': 2.7179447500093374, 'after': 2.6847752499743365}, 'change_percent': -1.2203890470874001, 'driver_medians': {'before': 2.703, 'after': 2.677}, 'driver_change_percent': -0.9618941916389123}
+generated-backbite-63 before 0 2.717552s
+generated-backbite-63 after 0 2.652515s
+generated-backbite-63 before 1 2.627987s
+generated-backbite-63 after 1 2.691396s
+generated-backbite-63 before 2 2.629095s
+generated-backbite-63 after 2 2.605078s
+generated-backbite-63 before 3 2.608565s
+generated-backbite-63 after 3 2.629448s
+generated-backbite-63 before 4 2.616875s
+generated-backbite-63 after 4 2.632426s
+generated-backbite-63 before 5 2.679580s
+generated-backbite-63 after 5 2.624900s
+generated-backbite-63 before 6 2.649494s
+generated-backbite-63 after 6 2.678097s
+generated-backbite-63 before 7 2.614670s
+generated-backbite-63 after 7 2.606157s
+generated-backbite-63 before 8 2.700493s
+generated-backbite-63 after 8 2.655863s
+generated-backbite-63 before 9 2.622691s
+generated-backbite-63 after 9 2.629527s
+generated-backbite-63 before 10 2.626796s
+generated-backbite-63 after 10 2.634063s
+generated-backbite-63 before 11 2.625177s
+generated-backbite-63 after 11 2.675434s
+generated-backbite-63 before 12 2.669338s
+generated-backbite-63 after 12 2.707809s
+generated-backbite-63 before 13 2.650131s
+generated-backbite-63 after 13 2.576858s
+generated-backbite-63 before 14 2.705572s
+generated-backbite-63 after 14 2.657167s
+generated-backbite-63 before 15 2.598686s
+generated-backbite-63 after 15 2.623057s
+{'board': 'generated-backbite-63', 'wall_medians': {'before': 2.6279867500124965, 'after': 2.632426249998389}, 'change_percent': 0.1689315970056171, 'driver_medians': {'before': 2.619, 'after': 2.624}, 'driver_change_percent': 0.19091256204657459}

@@ -8,6 +8,7 @@ mod uniqueness;
 mod numlin_json;
 mod numlin_web;
 pub mod cubes;
+pub mod numlin_cube;
 
 #[cfg(test)]
 pub mod testing;

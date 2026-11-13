@@ -76,6 +76,83 @@ only cube-independent learned clauses; it is opt-in. `--check-shared` verifies
 exported clauses against a separate base model, and `--verify-cubes` compares
 cube answers with fresh models.
 
+### Checkpoint / resume
+
+```sh
+target/release/numlin_sat_cube --threads 4 --checkpoint run.jsonl URL
+# Run the same command again after a stop or reboot.
+```
+
+`--checkpoint FILE` creates a JSON Lines log, or validates and resumes an
+existing one. Keep the same URL, `--threads`, transform, answer cap and all
+other options: dimensions after transformation, transform, max, initial cube
+count and hash must match. A mismatch or corrupt interior record exits with
+code 2. Finished initial cubes are restored before scheduling; descendants of
+an unfinished initial cube are searched again. Long-running unfinished cubes
+are split before workers start, as described below. An already reached answer cap
+or a fully completed frontier returns without starting SAT workers.
+
+Every appended line is flushed and `sync_data` is called. The first line is
+`{"type":"header","version":1,"width":W,"height":H,"transform":K,"max":M,"cubes":N,"cubes_hash":"0123456789abcdef"}`.
+Subsequent record types are `start` (`cube`, session seconds `t`, `session`),
+`done` (`cube`, capped subtree `answers`, session
+seconds `t`, `session`), `answer` (the first model's full edge-grid `edges`
+array of `[y,x,bool]`), `first` (`elapsed_total`), and `time` (`session`,
+`elapsed`). `start` is written once per session when an initial (depth-0) cube
+is first handed to a worker, or when its resume split begins. Children do not
+receive `start` or `done`. Only resolved depth-0 cubes receive `done`;
+interrupted work does not. The first answer and first-solution time are written once. A solution
+counted by a split phase records `first` only: its model is not re-enumerated,
+so `answer` appears once a SAT cube returns a model. Time is saved
+every 60 seconds during scheduling and at normal exit. The session number is
+one above the largest recorded session; prior elapsed time is the sum of the
+maximum `time.elapsed` / `done.t` / `start.t` in each previous session. `elapsed:` still
+reports this invocation, with `total elapsed (with checkpoint):` added.
+`first solution: elapsed ...` is printed once when a first solution is obtained;
+with checkpoints it includes the accumulated total, and a restored first
+solution is not announced again.
+
+For each unfinished initial cube, previous work is
+`prev(i) = sum(session_end - start.t)` over sessions containing a `start` for
+that cube, where `session_end` is the maximum of all `time.elapsed`, `done.t`
+and `start.t` in that session. Completed cubes are excluded. On resume,
+`--resume-split-secs S` splits cubes with `prev(i) >= S` before scheduling,
+in descending order of previous work. The default is the value of
+`--heavy-steal-secs` (600 seconds by default); `--resume-split-secs 0`
+disables this behavior. This option has no effect without `--checkpoint`.
+Resume splits use the heavy-steal partition size (`--heavy-steal-parts`,
+default `4 * threads`, at least `--resplit`), even without `--balance-verify`
+or with `--no-steal`. Their children go ahead of other queued cubes, with
+the longest-running parent's group first and heavier children first within
+each group. Solutions completed while splitting count toward the parent;
+an exhausted split writes `done` immediately, otherwise all children must
+resolve before the parent receives `done`. If interrupted again, that root's
+new session time is included on the next resume. Older logs without `start`
+remain readable but have no per-cube previous time to use for resume splits.
+
+Each split prints `[resume-split] cube i (previous sessions X s, est E) -> N parts`
+to stdout. The resume summary ends with `, resplit K cubes`, including when
+`K` is zero.
+
+A malformed final JSON line is warned about and its incomplete bytes are
+removed before appending, so subsequent resumes can parse the log. Valid
+records are retained and only appended to. Do not share one checkpoint file
+between concurrent processes.
+
+`cubes_hash` is FNV-1a 64-bit over the initial cubes in `--dump-cubes` order,
+ignoring weights: concatenate `y,x,int(v);` for each fixed edge, then
+`|next\n` for each cube. The offset basis is `0xcbf29ce484222325`, the prime
+is `0x100000001b3`, and every multiply is reduced modulo 2^64. Python:
+
+```python
+import json
+cubes = json.load(open("cubes.json"))["cubes"]; h = 0xcbf29ce484222325
+for c in cubes:
+    for b in ("".join(f"{y},{x},{int(v)};" for y,x,v in c["edges"]) + f"|{c['next']}\n").encode():
+        h = ((h ^ b) * 0x100000001b3) & ((1 << 64) - 1)
+print(f"{h:016x}")
+```
+
 ### DFS prefilter and partition verification (2026-11-07)
 
 ```sh
@@ -133,3 +210,15 @@ cube-and-conquer and cube-generator replacement measurements.
 The upstream [MIT license](LICENSE) and semiexp copyright are retained, together
 with the existing Glucose and MiniSat notices. Glucose replacement files retain
 their original license headers. The rowscan_dfs dependency is MIT licensed.
+
+
+The cube driver is also available as `cspuz_solver_backend::numlin_cube::run(args)`
+with the same arguments as `numlin_sat_cube` (excluding the executable name).
+Its public `DriverResult` contains `code` (the CLI exit code), `solutions` (capped
+by `--max`), `first` (the first solution's horizontal/vertical edge grids in the
+selected transform), `elapsed_seconds`, `cubes`, `cubes_solved`, and `dfs_splits`.
+The CLI is a thin wrapper and retains its output and exit status. Library callers
+may pass `--quiet` to suppress stdout while retaining stderr progress; no global
+output redirection is used. A first model already obtained by SAT is retained
+once; if only a splitting phase found solutions, a missing model is materialized
+once after the workers finish, outside search loops and scheduler locks.

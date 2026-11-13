@@ -333,7 +333,7 @@ Solver::~Solver() {
 
 
 void Solver::write_char(unsigned char ch) {
-#ifdef _MSC_VER
+#if defined(_MSC_VER) || defined(__MINGW32__)
     if(putc((int) ch, certifiedOutput) == EOF)
         exit(1);
 #else
