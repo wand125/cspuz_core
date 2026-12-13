@@ -65,6 +65,7 @@ fn complete_edge_sets() {
     ];
     let mut checks = 0;
     let mut splits = 0;
+    let mut donations = 0;
     for (idx, board) in boards.iter().enumerate() {
         let expected = reference(board, NumlinOptions::default());
         if idx == 0 {
@@ -122,12 +123,16 @@ fn complete_edge_sets() {
                 assert_eq!(state.work.pending, 0);
                 assert_eq!(state.work.sizes.iter().sum::<u64>(), stats.conflicts);
                 splits += state.work.splits;
+                if mode == Mode::Dynamic {
+                    donations += state.work.splits;
+                }
             }
             assert_eq!(sorted(state.pool.answers), expected, "board {idx}");
         }
     }
     assert!(checks > 0);
     assert!(splits > 0);
+    assert!(donations > 0);
 
     for mode in [Mode::Static, Mode::Dynamic] {
         for whole in [false, true] {
@@ -137,6 +142,7 @@ fn complete_edge_sets() {
                     whole,
                     share_closed: true,
                     cubes: if whole { 4 } else { 0 },
+                    split_after: if mode == Mode::Dynamic { 16 } else { 0 },
                     check: true,
                     threads: 3,
                     interval: 1,

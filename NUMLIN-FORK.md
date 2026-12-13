@@ -64,6 +64,9 @@ target/release/numlin_sat_coop --threads 4 --mode dynamic --split height URL
   `--mode dynamic` starts with one empty prefix. After a slice, a busy worker
   can keep one child and donate the opposite child if another worker is idle.
   Supply `--cubes N` in dynamic mode to prepare a static frontier first.
+  `--split-after N` requires at least N conflicts since claiming or dividing
+  the current path before donating again. The default allows donations
+  after the first slice with conflicts. Clause exchange has its own interval.
   Both modes require a single flow orientation. The partition covers the full
   SAT model, without row-scan canonicalization.
 - `--split height` ranks order literals on the two middle cuts, trying central

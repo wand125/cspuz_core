@@ -45,6 +45,7 @@ struct Options {
     size: usize,
     lbd: u32,
     interval: u64,
+    split_after: u64,
     split: Split,
     cubes: usize,
     probes: usize,
@@ -66,6 +67,7 @@ impl Default for Options {
             size: 8,
             lbd: 4,
             interval: 512,
+            split_after: 0,
             split: Split::Height,
             cubes: 0,
             probes: 128,
@@ -133,6 +135,7 @@ impl Options {
                 "--cubes" => opts.cubes = value().parse().unwrap(),
                 "--probes" => opts.probes = value().parse().unwrap(),
                 "--interval" => opts.interval = value().parse().unwrap(),
+                "--split-after" => opts.split_after = value().parse().unwrap(),
                 "--share-max-size" => opts.size = value().parse().unwrap(),
                 "--share-max-lbd" => opts.lbd = value().parse().unwrap(),
                 "--check-shared" => opts.check = true,
@@ -147,6 +150,10 @@ impl Options {
         }
         assert!(opts.max > 0 && opts.threads > 0 && opts.probes > 0);
         assert!(opts.interval > 0 && opts.interval <= i64::MAX as u64);
+        assert!(
+            opts.split_after == 0 || opts.mode == Mode::Dynamic,
+            "--split-after requires dynamic mode"
+        );
         assert!(
             !opts.partitioned() || opts.flows.len() == 1,
             "splits require one encoding"
@@ -215,6 +222,7 @@ fn worker(id: usize, clues: &[Vec<Option<i32>>], opts: &Options, team: &Team) ->
     let partitioned = opts.partitioned() && id < capacity;
     let mut claimed = !partitioned;
     let mut start_conflicts = 0;
+    let mut last_split = 0;
     let mut private = vec![];
     {
         let mut state = team.state.lock().unwrap();
@@ -285,6 +293,7 @@ fn worker(id: usize, clues: &[Vec<Option<i32>>], opts: &Options, team: &Team) ->
                 if let Some(next) = state.work.claim() {
                     path = next;
                     start_conflicts = solver.conflicts();
+                    last_split = start_conflicts;
                     claimed = true;
                 } else {
                     state = team.ready.wait(state).unwrap();
@@ -294,10 +303,11 @@ fn worker(id: usize, clues: &[Vec<Option<i32>>], opts: &Options, team: &Team) ->
                 break;
             }
             exchange.receive(&state.pool, &mut batch);
+            // Allow imports even when the current branch is too young to split.
             let donate = partitioned
                 && opts.mode == Mode::Dynamic
                 && state.work.pending < capacity
-                && solver.conflicts() > start_conflicts;
+                && solver.conflicts() - last_split >= opts.split_after.max(1);
             drop(state);
             exchange.install(&mut solver, batch);
             if donate {
@@ -305,6 +315,7 @@ fn worker(id: usize, clues: &[Vec<Option<i32>>], opts: &Options, team: &Team) ->
                     let mut state = team.state.lock().unwrap();
                     if state.winner.is_none() && state.work.pending < capacity {
                         state.work.divide(&mut path, p);
+                        last_split = solver.conflicts();
                         team.ready.notify_one();
                     }
                 }
