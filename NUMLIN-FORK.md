@@ -47,6 +47,10 @@ balancing and stealing can create additional cubes. `--balance 0` disables
 estimate balancing; `--no-steal` disables stealing. `--transform K` selects one
 of eight board symmetries. See [the cube method](benchmarks/numlin/CUBES-ROWSCAN_DFS.md).
 
+For a whole-board search in the cube driver, use `--root --threads 1 --no-steal`.
+The initial queue contains one empty cube, bypassing the row-scan splitter
+and its canonicalization. `--root` cannot be combined with `--cubes-file`.
+
 All drivers accept `--rules off` or a comma-separated subset of `diag,wedge,g2`,
 `--full-cover`, `--short-only`, `--log-encoding` and `--edges-only`. Single and
 portfolio drivers default to rules off. Full coverage requires every non-clue
@@ -56,7 +60,7 @@ and wedge rules select canonical paths and can change raw route counts; G2
 adds a planarity check. Edges-only omits clue-ID integer variables and skips
 the diagonal rule.
 
-`--flow auto|on|off` controls the redundant flow constraints taken from upstream
+`--flow auto|on|off|diagonal|left|right` controls the redundant flow constraints based on upstream
 cspuz_core ([pull request 338](https://github.com/semiexp/cspuz_core/pull/338)).
 Each pair is oriented and treated as one unit of flow; an integer at every grid
 corner holds the net flow across the cut ending there, and neighbouring corners
@@ -65,7 +69,16 @@ constraints do not change any answer set. `auto`, the default in every driver
 and in `NumlinOptions`, enables them on boards of at least 225 cells, as
 upstream does. They are skipped with `--log-encoding` and when a label does not
 occur exactly twice. The web backend reads the same choice from the `flow`
-request field. See [the measurements](benchmarks/numlin/README.md#flow-constraints).
+request field.
+
+The explicit orientations use the same cuts as `on`. Orient each path from
+the lower to the higher endpoint score, breaking ties in row-major order.
+The two scores are `y` and `x` for `on`, `y+x` and `y-x` for `diagonal`,
+`2y-x` and `y+2x` for `left`, and `2y+x` and `-y+2x` for `right`.
+Flipping a path changes any net flow by a multiple of two, so the two
+projections can still share the parity variables. These variants change
+search order and pruning. The `diagonal` orientation is independent of the
+`diag` shortening rule. See [the measurements](benchmarks/numlin/README.md#flow-constraints).
 
 Cube enumeration counts the row-scan canonical partitions, including answers
 completed while splitting. `--exact-count` also performs unrestricted SAT

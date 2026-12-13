@@ -625,3 +625,65 @@ fn test_numlin_flow_skips_unpaired_labels() {
         with_flow(&problem, NumlinFlow::Off, NumlinOptions::default())
     );
 }
+
+#[test]
+fn test_numlin_flow_variants_keep_edge_sets() {
+    // Separate four copies of the two-answer gadget with pairs of
+    // adjacent clues. Check every edge set, even well beyond the CLI cap.
+    let mut many = vec![vec![None; 24]; 3];
+    for x in (0..24).step_by(6) {
+        let k = x as i32 + 1;
+        many[0][x + 1] = Some(k);
+        many[1][x] = Some(k);
+        many[1][x + 1..x + 3].fill(Some(k + 1));
+        for y in 0..3 {
+            many[y][x + 4..x + 6].fill(Some(k + 2 + y as i32));
+        }
+    }
+    assert!(with_flow(&many, NumlinFlow::Off, NumlinOptions::default()).len() >= 16);
+    let row = vec![Some(1), None, None, Some(1)];
+    let column = row.iter().map(|&v| vec![v]).collect();
+    let mut boards = vec![
+        vec![row],
+        column,
+        many,
+        vec![vec![None; 3]; 3],
+        vec![vec![Some(1), None], vec![None, None]],
+        vec![vec![Some(1), Some(1)], vec![Some(1), None]],
+        vec![vec![Some(1), Some(1)], vec![Some(1), Some(1)]],
+        problem_for_tests(),
+    ];
+    for seed in 0..8 {
+        if let Some(problem) = instance_generator::generate_instance_by_csp(5, 6, seed) {
+            boards.push(problem);
+        }
+    }
+    for problem in boards {
+        for (rules, edges_only, full_cover) in [
+            ("off", false, false),
+            ("wedge", true, false),
+            ("diag,wedge,g2", false, false),
+            ("off", true, true),
+        ] {
+            let options = NumlinOptions {
+                rules: rules.parse().unwrap(),
+                edges_only,
+                full_cover,
+                ..Default::default()
+            };
+            let expected = with_flow(&problem, NumlinFlow::Off, options);
+            for flow in [
+                NumlinFlow::On,
+                NumlinFlow::Left,
+                NumlinFlow::Right,
+                NumlinFlow::Diagonal,
+            ] {
+                assert_eq!(
+                    with_flow(&problem, flow, options),
+                    expected,
+                    "{flow:?} {rules}"
+                );
+            }
+        }
+    }
+}

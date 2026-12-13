@@ -38,13 +38,19 @@ pub enum NumlinFlow {
     Auto,
     On,
     Off,
+    /// Orient the pairs by 2y - x and y + 2x.
+    Left,
+    /// Orient the pairs by 2y + x and -y + 2x.
+    Right,
+    /// Orient the pairs by y + x and y - x.
+    Diagonal,
 }
 
 impl NumlinFlow {
     fn enabled(self, height: usize, width: usize) -> bool {
         match self {
             NumlinFlow::Auto => height * width >= 15 * 15,
-            NumlinFlow::On => true,
+            NumlinFlow::On | NumlinFlow::Left | NumlinFlow::Right | NumlinFlow::Diagonal => true,
             NumlinFlow::Off => false,
         }
     }
@@ -58,7 +64,10 @@ impl std::str::FromStr for NumlinFlow {
             "auto" => Ok(NumlinFlow::Auto),
             "on" => Ok(NumlinFlow::On),
             "off" => Ok(NumlinFlow::Off),
-            _ => Err(format!("flow must be auto, on or off, not {s:?}")),
+            "left" => Ok(NumlinFlow::Left),
+            "right" => Ok(NumlinFlow::Right),
+            "diagonal" => Ok(NumlinFlow::Diagonal),
+            _ => Err(format!("flow must be auto, on, off, diagonal, left or right, not {s:?}")),
         }
     }
 }
@@ -163,7 +172,7 @@ fn build_model(
     solver.add_answer_key_bool(&is_line.horizontal);
     solver.add_answer_key_bool(&is_line.vertical);
     if use_flow {
-        flow::add_constraints(&mut solver, clues, &is_line);
+        flow::add_constraints(&mut solver, clues, &is_line, options.flow);
     }
 
     for &(horizontal, y, x, value) in fixed {

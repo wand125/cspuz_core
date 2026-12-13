@@ -1,11 +1,12 @@
 //! Redundant cut constraints for vertex-disjoint paths.
 //!
-//! Taken unchanged from upstream semiexp/cspuz_core, commit 6fcd631 (pull request #338).
+//! Based on upstream semiexp/cspuz_core, commit 6fcd631 (pull request #338).
 //!
 //! Orient every path and assign unit flow to its edges. At grid corner (y,x),
 //! H is the net downward flow between rows y-1 and y, in columns 0..x.
 //! A path may cross the same cut in both directions. Only the *net* flow
 //! matters. In particular, this does not require the paths to be monotone.
+use super::NumlinFlow;
 use std::collections::BTreeMap;
 
 use cspuz_rs::graph::BoolGridEdges;
@@ -17,6 +18,7 @@ pub(super) fn add_constraints(
     solver: &mut Solver,
     clues: &[Vec<Option<i32>>],
     lines: &BoolGridEdges,
+    mode: NumlinFlow,
 ) {
     let (h, w) = crate::util::infer_shape(clues);
     let mut ends = BTreeMap::<i32, Vec<Point>>::new();
@@ -33,26 +35,28 @@ pub(super) fn add_constraints(
     }
 
     // Reorienting paths changes H only by multiples of two. Share its
-    // parity between the top-to-bottom and left-to-right projections.
+    // parity between projections, including the diagonal orientations.
     let parity = solver.bool_var_1d((h + 1) * (w + 1));
+    let directions: &[(i64, i64)] = match mode {
+        NumlinFlow::Left => &[(2, -1), (1, 2)],
+        NumlinFlow::Right => &[(2, 1), (-1, 2)],
+        NumlinFlow::Diagonal => &[(1, 1), (1, -1)],
+        _ => &[(1, 0), (0, 1)],
+    };
     let mut supply = vec![vec![0; w]; h];
-    for p in ends.values() {
-        let [(y1, x1), (y2, x2)] = [p[0], p[1]];
-        supply[y1][x1] = 1;
-        supply[y2][x2] = -1;
-    }
-    add_projection(solver, lines, &supply, &parity, true);
-    let mut changed = false;
-    for p in ends.values() {
-        let [(y1, x1), (y2, x2)] = [p[0], p[1]];
-        if x1 > x2 {
-            supply[y1][x1] = -1;
-            supply[y2][x2] = 1;
-            changed = true;
+    for (i, &(dy, dx)) in directions.iter().enumerate() {
+        let mut changed = false;
+        let rank = |y, x| dy * y as i64 + dx * x as i64;
+        for p in ends.values() {
+            let [(y1, x1), (y2, x2)] = [p[0], p[1]];
+            let sign = if rank(y1, x1) <= rank(y2, x2) { 1 } else { -1 };
+            changed |= supply[y1][x1] != sign;
+            supply[y1][x1] = sign;
+            supply[y2][x2] = -sign;
         }
-    }
-    if changed {
-        add_projection(solver, lines, &supply, &parity, false);
+        if changed {
+            add_projection(solver, lines, &supply, &parity, i == 0);
+        }
     }
 }
 

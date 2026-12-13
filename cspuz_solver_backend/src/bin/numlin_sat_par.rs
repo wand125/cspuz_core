@@ -1,6 +1,6 @@
 //! Portfolio-parallel driver for the SAT-based Numberlink solver: every thread solves the same
 //! puzzle under a different symmetry transform / random seed, the first finished result wins.
-//! usage: numlin_sat_par [--rules off|diag|wedge|g2|diag,wedge,g2] [--full-cover] [--short-only] [--log-encoding] [--flow auto|on|off] [--threads N] [--max M] [--transforms K,K,...] URL
+//! usage: numlin_sat_par [--rules off|diag|wedge|g2|diag,wedge,g2] [--full-cover] [--short-only] [--log-encoding] [--flow auto|on|off|diagonal|left|right] [--threads N] [--max M] [--transforms K,K,...] URL
 use cspuz_rs::solver::Config;
 use cspuz_rs_puzzles::puzzles::numlin::{
     deserialize_problem, enumerate_answers_numlin_with_options, NumlinOptions,
@@ -70,7 +70,7 @@ fn main() {
             "--flow" => {
                 options.flow = args
                     .next()
-                    .expect("--flow requires auto, on or off")
+                    .expect("--flow requires auto, on, off, diagonal, left or right")
                     .parse()
                     .unwrap_or_else(|e| panic!("{e}"))
             }
@@ -91,7 +91,7 @@ fn main() {
             _ => url = Some(a),
         }
     }
-    let url = url.expect("usage: numlin_sat_par [--rules off|diag|wedge|g2|diag,wedge,g2] [--full-cover] [--short-only] [--log-encoding] [--flow auto|on|off] [--threads N] [--max M] [--transforms K,..] URL");
+    let url = url.expect("usage: numlin_sat_par [--rules off|diag|wedge|g2|diag,wedge,g2] [--full-cover] [--short-only] [--log-encoding] [--flow auto|on|off|diagonal|left|right] [--threads N] [--max M] [--transforms K,..] URL");
     if options.short_only {
         max = 1;
     }
