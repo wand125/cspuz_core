@@ -43,7 +43,16 @@ path. The older `--stats` runs the assumption solver with a private selector.
 
 ### Cooperative flow search
 
-`numlin_sat_coop` is a separate native experiment. It defaults to four workers,
+`numlin_sat_coop` is a wrapper around the native library entry point
+`cspuz_solver_backend::numlin_coop::run(args)`. Pass the same string arguments
+as on the command line, excluding the executable. Use `--quiet` to suppress
+stdout in a worker process. The function returns the same `DriverResult` type
+as the row-scan driver. The first grid uses the input orientation. For a
+partition, `cubes` counts all leaves and `cubes_solved` counts exhausted
+leaves. Unsplit searches count as a single root. The process can be stopped
+to cancel a solve. A completed run returns code 0 regardless of answer count.
+
+The cooperative driver defaults to four workers,
 `--flow on --rules off --max 2`, and uses one persistent solver per worker.
 All workers keep the original board coordinates.
 

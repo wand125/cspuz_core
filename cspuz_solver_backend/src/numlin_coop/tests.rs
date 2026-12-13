@@ -118,7 +118,7 @@ fn complete_edge_sets() {
                 ..Options::default()
             };
             let (state, stats) = solve(board, &opts);
-            check_answers(board, opts.model, &state.pool.answers);
+            check_answers(board, opts.model, &state.pool.answers, true);
             checks += stats.checks;
             if opts.partitioned() {
                 assert_eq!(state.work.pending, 0);
@@ -203,6 +203,22 @@ fn complete_edge_sets() {
         assert!(keys.iter().all(|key| valid.contains(key)));
         assert!(keys.windows(2).all(|pair| pair[0] != pair[1]));
     }
+}
+
+#[test]
+fn library_returns_the_first_grid_and_complete_partition() {
+    let board = gadgets(1);
+    let url = cspuz_rs_puzzles::puzzles::numlin::serialize_problem(&board).unwrap();
+    let result = run(
+        ["--quiet", "--check-answers", "--mode", "static", "--max", "3", &url]
+            .into_iter()
+            .map(String::from),
+    );
+    assert_eq!(result.code, 0);
+    assert_eq!(result.solutions, 2);
+    assert_eq!(result.cubes_solved, result.cubes);
+    let expected = reference(&board, NumlinOptions::default());
+    assert!(expected.contains(&sorted(vec![result.first.unwrap()])[0]));
 }
 
 #[test]

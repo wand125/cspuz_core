@@ -9,6 +9,8 @@ mod numlin_json;
 mod numlin_web;
 pub mod cubes;
 pub mod numlin_cube;
+#[cfg(not(target_family = "wasm"))]
+pub mod numlin_coop;
 
 #[cfg(test)]
 pub mod testing;

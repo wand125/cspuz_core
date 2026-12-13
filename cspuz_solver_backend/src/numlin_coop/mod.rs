@@ -4,6 +4,7 @@ mod split;
 #[cfg(test)]
 mod tests;
 
+pub use crate::numlin_cube::DriverResult;
 use cspuz_rs::graph::BoolGridEdgesModel as Answer;
 use cspuz_rs::solver::Config;
 use cspuz_rs_puzzles::puzzles::numlin::{
@@ -52,6 +53,7 @@ struct Options {
     seed: usize,
     check: bool,
     check_answers: bool,
+    quiet: bool,
     whole: bool,
     share_closed: bool,
 }
@@ -75,6 +77,7 @@ impl Default for Options {
             seed: 0,
             check: false,
             check_answers: false,
+            quiet: false,
             whole: false,
             share_closed: false,
         }
@@ -142,6 +145,7 @@ impl Options {
                 "--share-max-lbd" => opts.lbd = value().parse().unwrap(),
                 "--check-shared" => opts.check = true,
                 "--check-answers" => opts.check_answers = true,
+                "--quiet" => opts.quiet = true,
                 "--whole-worker" => opts.whole = true,
                 "--share-closed" => opts.share_closed = true,
                 _ if !flag.starts_with('-') && url.is_none() => url = Some(flag),
@@ -378,7 +382,7 @@ impl Drop for WakeOnPanic<'_> {
 
 /// Replay every edge of each answer in a newly built, unsplit model without
 /// flow or imports. Report distances only, so logs do not expose the grids.
-fn check_answers(clues: &[Vec<Option<i32>>], model: NumlinOptions, answers: &[Answer]) {
+fn check_answers(clues: &[Vec<Option<i32>>], model: NumlinOptions, answers: &[Answer], quiet: bool) {
     use cspuz_rs_puzzles::puzzles::numlin::enumerate_answers_numlin_with_options;
     let base = NumlinOptions {
         flow: Flow::Off,
@@ -402,22 +406,45 @@ fn check_answers(clues: &[Vec<Option<i32>>], model: NumlinOptions, answers: &[An
             .map(|other| edges.iter().zip(other).filter(|(a, b)| a != b).count())
             .collect();
         assert!(!differences.contains(&0), "duplicate answer {}", i + 1);
-        println!(
-            "verified answer {}: edge differences {differences:?}",
-            i + 1
-        );
+        if !quiet {
+            println!("verified answer {}: edge differences {differences:?}", i + 1);
+        }
         previous.push(edges);
     }
 }
 
-fn main() {
-    let (opts, url) = Options::parse(std::env::args().skip(1));
+/// Run the native cooperative driver with CLI arguments excluding the executable.
+/// Use `--quiet` in a worker process. The caller can cancel by stopping that process.
+/// Invalid arguments panic. A successful run returns code 0 even for zero answers.
+pub fn run(args: impl Iterator<Item = String>) -> DriverResult {
+    let (opts, url) = Options::parse(args);
     let problem = deserialize_problem(&url).expect("invalid URL");
     let started = Instant::now();
     let (mut state, stats) = solve(&problem, &opts);
     if opts.check_answers {
-        check_answers(&problem, opts.model, &state.pool.answers);
+        check_answers(&problem, opts.model, &state.pool.answers, opts.quiet);
     }
+    let elapsed = started.elapsed();
+    if !opts.quiet {
+        print_stats(&opts, &mut state, stats);
+        println!("elapsed: {elapsed:.3?}");
+    }
+    let solutions = state.pool.answers.len();
+    DriverResult {
+        solutions,
+        first: state.pool.answers.into_iter().next(),
+        elapsed_seconds: elapsed.as_secs_f64(),
+        cubes: state.work.splits + 1,
+        cubes_solved: if opts.partitioned() {
+            state.work.sizes.len()
+        } else {
+            usize::from(solutions < opts.max)
+        },
+        ..DriverResult::default()
+    }
+}
+
+fn print_stats(opts: &Options, state: &mut State, stats: Stats) {
     let count = state.pool.answers.len();
     if opts.model.short_only {
         println!("short-circuit: {}", if count == 0 { "no" } else { "yes" });
@@ -445,5 +472,4 @@ fn main() {
             println!("largest: {}", sizes.last().unwrap());
         }
     }
-    println!("elapsed: {:.3?}", started.elapsed());
 }
