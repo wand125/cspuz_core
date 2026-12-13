@@ -3,7 +3,7 @@
 This fork of [semiexp/cspuz_core](https://github.com/semiexp/cspuz_core) adds
 Numberlink SAT options and pruning rules, upstream's flow constraints as an
 option, fixed-edge and assumption APIs,
-Glucose interruption, conflict budgets and learned-clause sharing, three native
+Glucose interruption, conflict budgets and learned-clause sharing, four native
 drivers, and a C ABI for browser workers.
 
 ## Build
@@ -38,6 +38,64 @@ target/release/numlin_sat_cube --threads 8 --cubes 64 --max 2 URL
 `numlin_sat` builds and solves one SAT model. `numlin_sat_par` races models
 under rotations, reflections and random seeds; the first finished result wins.
 `--transforms K,K,...` restricts its transform portfolio.
+`numlin_sat --enumeration-stats` reports conflicts on the ordinary enumeration
+path. The older `--stats` runs the assumption solver with a private selector.
+
+### Cooperative flow search
+
+`numlin_sat_coop` is a separate native experiment. It defaults to four workers,
+`--flow on --rules off --max 2`, and uses one persistent solver per worker.
+All workers keep the original board coordinates.
+
+```sh
+target/release/numlin_sat_coop --threads 4 --mode portfolio URL
+target/release/numlin_sat_coop --threads 4 --flows on,diagonal,left,right --share edges URL
+target/release/numlin_sat_coop --threads 4 --mode static --split height --cubes 8 URL
+target/release/numlin_sat_coop --threads 4 --mode dynamic --split height URL
+```
+
+- `--mode portfolio` runs full searches. `--flows` cycles through the supplied
+  orientations. Each repeated orientation gets a different seed for initial
+  variable activities. The first copy retains standard activity unless
+  `--seed N` starts the sequence at a positive index. `--mode race` runs the
+  same searches independently, with private answers and no exchange.
+- `--mode static` partitions by complementary SAT assumptions, breadth first,
+  up to `--cubes N` leaves (twice the number of partition workers by default).
+  `--mode dynamic` starts with one empty prefix. After a slice, a busy worker
+  can keep one child and donate the opposite child if another worker is idle.
+  Supply `--cubes N` in dynamic mode to prepare a static frontier first.
+  Both modes require a single flow orientation. The partition covers the full
+  SAT model, without row-scan canonicalization.
+- `--split height` ranks order literals on the two middle cuts, trying central
+  thresholds first and falling back to edges. `--split edge` considers edges
+  directly. Lookahead tries up to `--probes N` open variables (default 128)
+  and maximizes the product of the two propagation counts. Failed probes are
+  skipped as candidates and never used to delete branches.
+- `--whole-worker` reserves one of the split workers for an overlapping full
+  search. Either a complete partition or exhaustion of the full search
+  suffices. `--share-closed` also exports the negation of each exhausted
+  nonempty prefix, regardless of the size and LBD limits for learned clauses.
+- `--share all` exchanges learned clauses inside each matching encoding after
+  a fingerprint check. Across orientations only clauses entirely on edges
+  are sent, translated by edge index and polarity. `--share edges` forces this
+  filter within each group too. `--share none` shares only answers. The
+  defaults are `--share-max-size 8 --share-max-lbd 4 --interval 512`.
+  Zero LBD disables the LBD cap. The interval is a conflict budget checked
+  at restarts, so a slice can exceed it. Only the most recent 100,000 distinct
+  clause entries are kept for exchange.
+- A solver publishes answers as full edge grids. The common list is deduplicated
+  even if multiple auxiliary assignments project to the same grid. Each worker
+  installs all missing answer blockers before importing any accompanying
+  clauses. Blockers never expire. `--check-shared` checks exports and
+  translated imports on independent models with the applicable blockers
+  and tracks live partition leaves. Use it on small instances.
+
+Reported conflicts include losing workers up to shutdown. The cube count,
+median and maximum refer to completed leaves. Work before a donation stays
+with the donating branch. With a cap or an overlapping winner, some leaves
+can remain unfinished.
+
+### Row-scan search
 
 `numlin_sat_cube` partitions the row-scan search into fixed-edge cubes, balances
 them using Knuth estimates, then schedules SAT workers with idle-worker stealing.
