@@ -118,6 +118,7 @@ fn complete_edge_sets() {
                 ..Options::default()
             };
             let (state, stats) = solve(board, &opts);
+            check_answers(board, opts.model, &state.pool.answers);
             checks += stats.checks;
             if opts.partitioned() {
                 assert_eq!(state.work.pending, 0);

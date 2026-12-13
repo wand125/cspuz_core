@@ -51,6 +51,7 @@ struct Options {
     probes: usize,
     seed: usize,
     check: bool,
+    check_answers: bool,
     whole: bool,
     share_closed: bool,
 }
@@ -73,6 +74,7 @@ impl Default for Options {
             probes: 128,
             seed: 0,
             check: false,
+            check_answers: false,
             whole: false,
             share_closed: false,
         }
@@ -139,6 +141,7 @@ impl Options {
                 "--share-max-size" => opts.size = value().parse().unwrap(),
                 "--share-max-lbd" => opts.lbd = value().parse().unwrap(),
                 "--check-shared" => opts.check = true,
+                "--check-answers" => opts.check_answers = true,
                 "--whole-worker" => opts.whole = true,
                 "--share-closed" => opts.share_closed = true,
                 _ if !flag.starts_with('-') && url.is_none() => url = Some(flag),
@@ -373,11 +376,48 @@ impl Drop for WakeOnPanic<'_> {
     }
 }
 
+/// Replay every edge of each answer in a newly built, unsplit model without
+/// flow or imports. Report distances only, so logs do not expose the grids.
+fn check_answers(clues: &[Vec<Option<i32>>], model: NumlinOptions, answers: &[Answer]) {
+    use cspuz_rs_puzzles::puzzles::numlin::enumerate_answers_numlin_with_options;
+    let base = NumlinOptions {
+        flow: Flow::Off,
+        ..model
+    };
+    let mut previous: Vec<Vec<bool>> = vec![];
+    for (i, answer) in answers.iter().enumerate() {
+        let mut fixed = vec![];
+        for (horizontal, grid) in [(true, &answer.horizontal), (false, &answer.vertical)] {
+            for (y, row) in grid.iter().enumerate() {
+                for (x, &value) in row.iter().enumerate() {
+                    fixed.push((horizontal, y, x, value));
+                }
+            }
+        }
+        let replay = enumerate_answers_numlin_with_options(clues, 1, &fixed, base);
+        assert!(replay.first() == Some(answer), "invalid answer {}", i + 1);
+        let edges: Vec<_> = fixed.iter().map(|v| v.3).collect();
+        let differences: Vec<_> = previous
+            .iter()
+            .map(|other| edges.iter().zip(other).filter(|(a, b)| a != b).count())
+            .collect();
+        assert!(!differences.contains(&0), "duplicate answer {}", i + 1);
+        println!(
+            "verified answer {}: edge differences {differences:?}",
+            i + 1
+        );
+        previous.push(edges);
+    }
+}
+
 fn main() {
     let (opts, url) = Options::parse(std::env::args().skip(1));
     let problem = deserialize_problem(&url).expect("invalid URL");
     let started = Instant::now();
     let (mut state, stats) = solve(&problem, &opts);
+    if opts.check_answers {
+        check_answers(&problem, opts.model, &state.pool.answers);
+    }
     let count = state.pool.answers.len();
     if opts.model.short_only {
         println!("short-circuit: {}", if count == 0 { "no" } else { "yes" });

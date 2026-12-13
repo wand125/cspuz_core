@@ -92,6 +92,9 @@ target/release/numlin_sat_coop --threads 4 --mode dynamic --split height URL
   clauses. Blockers never expire. `--check-shared` checks exports and
   translated imports on independent models with the applicable blockers
   and tracks live partition leaves. Use it on small instances.
+  `--check-answers` replays every answer with all edges fixed in a fresh
+  unsplit model with flow off. It checks pairwise differences and reports
+  the number of differing edges without printing any grids.
 
 Reported conflicts include losing workers up to shutdown. The cube count,
 median and maximum refer to completed leaves. Work before a donation stays
