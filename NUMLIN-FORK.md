@@ -61,6 +61,7 @@ target/release/numlin_sat_coop --threads 4 --mode portfolio URL
 target/release/numlin_sat_coop --threads 4 --flows on,diagonal,left,right --share edges URL
 target/release/numlin_sat_coop --threads 4 --mode static --split height --cubes 8 URL
 target/release/numlin_sat_coop --threads 4 --mode dynamic --split height URL
+target/release/numlin_sat_coop --threads 8 --mode adaptive URL
 ```
 
 - `--mode portfolio` runs full searches. `--flows` cycles through the supplied
@@ -76,8 +77,16 @@ target/release/numlin_sat_coop --threads 4 --mode dynamic --split height URL
   `--split-after N` requires at least N conflicts since claiming or dividing
   the current path before donating again. The default allows donations
   after the first slice with conflicts. Clause exchange has its own interval.
-  Both modes require a single flow orientation. The partition covers the full
-  SAT model, without row-scan canonicalization.
+  All partition modes require a single flow orientation. The partition covers
+  the full SAT model, without row-scan canonicalization.
+- `--mode adaptive` prepares up to eight leaves per partition worker (one
+  unsplit root with a single worker). Override the target with `--cubes N`.
+  Each worker starts donating only after 262,144 conflicts across all its
+  paths (`--split-warmup N`). When capacity is available, the worker can
+  divide a path that has accumulated at least four times the median conflicts
+  of finished leaves or is the last outstanding path. Both cases require at
+  least 16,384 conflicts since the last claim or split. A positive
+  `--split-after N` sets this minimum.
 - `--split height` ranks order literals on the two middle cuts, trying central
   thresholds first and falling back to edges. `--split edge` considers edges
   directly. Lookahead tries up to `--probes N` open variables (default 128)

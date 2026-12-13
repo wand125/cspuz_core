@@ -66,6 +66,7 @@ fn complete_edge_sets() {
     let mut checks = 0;
     let mut splits = 0;
     let mut donations = 0;
+    let mut adaptive_donations = 0;
     for (idx, board) in boards.iter().enumerate() {
         let expected = reference(board, NumlinOptions::default());
         if idx == 0 {
@@ -103,6 +104,7 @@ fn complete_edge_sets() {
                 Split::Height,
             ),
             (Mode::Dynamic, Share::Edges, vec![Flow::On], Split::Edge),
+            (Mode::Adaptive, Share::All, vec![Flow::On], Split::Height),
         ] {
             let opts = Options {
                 mode,
@@ -113,6 +115,9 @@ fn complete_edge_sets() {
                 check: true,
                 max: 1000,
                 interval: 1,
+                cubes: usize::from(mode == Mode::Adaptive),
+                split_after: u64::from(mode == Mode::Adaptive),
+                split_warmup: (mode == Mode::Adaptive).then_some(0),
                 size: 64,
                 lbd: 0,
                 ..Options::default()
@@ -126,6 +131,8 @@ fn complete_edge_sets() {
                 splits += state.work.splits;
                 if mode == Mode::Dynamic {
                     donations += state.work.splits;
+                } else if mode == Mode::Adaptive {
+                    adaptive_donations += state.work.splits;
                 }
             }
             assert_eq!(sorted(state.pool.answers), expected, "board {idx}");
@@ -134,8 +141,9 @@ fn complete_edge_sets() {
     assert!(checks > 0);
     assert!(splits > 0);
     assert!(donations > 0);
+    assert!(adaptive_donations > 0);
 
-    for mode in [Mode::Static, Mode::Dynamic] {
+    for mode in [Mode::Static, Mode::Dynamic, Mode::Adaptive] {
         for whole in [false, true] {
             for board in &boards {
                 let opts = Options {
@@ -143,7 +151,8 @@ fn complete_edge_sets() {
                     whole,
                     share_closed: true,
                     cubes: if whole { 4 } else { 0 },
-                    split_after: if mode == Mode::Dynamic { 16 } else { 0 },
+                    split_after: if mode == Mode::Static { 0 } else { 1 },
+                    split_warmup: (mode == Mode::Adaptive).then_some(0),
                     check: true,
                     threads: 3,
                     interval: 1,
@@ -206,14 +215,84 @@ fn complete_edge_sets() {
 }
 
 #[test]
+fn adaptive_matches_unsplit_search_across_rule_sets() {
+    for rules in ["off", "wedge", "diag,wedge,g2"] {
+        for edges_only in [false, true] {
+            let model = NumlinOptions {
+                rules: rules.parse().unwrap(),
+                edges_only,
+                ..Default::default()
+            };
+            for board in [gadgets(3), vec![vec![Some(1), None, Some(1)]]] {
+                let expected = reference(&board, model);
+                for threads in [1, 3] {
+                    let opts = Options {
+                        model,
+                        mode: Mode::Adaptive,
+                        threads,
+                        check: true,
+                        max: 1000,
+                        ..Options::default()
+                    };
+                    let (state, stats) = solve(&board, &opts);
+                    assert_eq!(state.work.pending, 0);
+                    if threads == 1 {
+                        assert_eq!(state.work.splits, 0);
+                    }
+                    assert_eq!(state.work.sizes.iter().sum::<u64>(), stats.conflicts);
+                    assert_eq!(sorted(state.pool.answers), expected);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn adaptive_splits_only_old_outliers_or_the_last_cube() {
+    let opts = Options {
+        mode: Mode::Adaptive,
+        ..Options::default()
+    };
+    let mut work = Partition::new(false);
+    work.pending = 2;
+    assert!(!work.can_donate(4, 262_144, 100_000, &opts));
+    work.sizes = vec![32_000, 1, 20_000, 20_001];
+    assert!(!work.can_donate(2, 262_144, 100_000, &opts));
+    assert!(!work.can_donate(4, 262_143, 100_000, &opts));
+    assert!(!work.can_donate(4, 262_144, 80_001, &opts));
+    assert!(work.can_donate(4, 262_144, 80_002, &opts));
+    work.sizes.push(1);
+    assert!(work.can_donate(4, 262_144, 80_000, &opts));
+    assert!(!work.can_donate(4, 262_144, 65_536, &opts));
+    work.pending = 1;
+    assert!(!work.can_donate(4, 262_144, 16_383, &opts));
+    assert!(work.can_donate(4, 262_144, 16_384, &opts));
+    work.sizes = vec![0, 0, 0];
+    work.pending = 2;
+    assert!(!work.can_donate(4, 262_144, 1, &opts));
+    let quick = Options {
+        split_after: 1,
+        split_warmup: Some(0),
+        ..opts
+    };
+    assert!(work.can_donate(4, 1, 1, &quick));
+}
+
+#[test]
 fn library_returns_the_first_grid_and_complete_partition() {
     let board = gadgets(1);
     let url = cspuz_rs_puzzles::puzzles::numlin::serialize_problem(&board).unwrap();
-    let result = run(
-        ["--quiet", "--check-answers", "--mode", "static", "--max", "3", &url]
-            .into_iter()
-            .map(String::from),
-    );
+    let result = run([
+        "--quiet",
+        "--check-answers",
+        "--mode",
+        "static",
+        "--max",
+        "3",
+        &url,
+    ]
+    .into_iter()
+    .map(String::from));
     assert_eq!(result.code, 0);
     assert_eq!(result.solutions, 2);
     assert_eq!(result.cubes_solved, result.cubes);

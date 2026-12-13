@@ -21,6 +21,7 @@ enum Mode {
     Portfolio,
     Static,
     Dynamic,
+    Adaptive,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -47,6 +48,7 @@ struct Options {
     lbd: u32,
     interval: u64,
     split_after: u64,
+    split_warmup: Option<u64>,
     split: Split,
     cubes: usize,
     probes: usize,
@@ -71,6 +73,7 @@ impl Default for Options {
             lbd: 4,
             interval: 512,
             split_after: 0,
+            split_warmup: None,
             split: Split::Height,
             cubes: 0,
             probes: 128,
@@ -90,7 +93,7 @@ impl Options {
     }
 
     fn partitioned(&self) -> bool {
-        matches!(self.mode, Mode::Static | Mode::Dynamic)
+        matches!(self.mode, Mode::Static | Mode::Dynamic | Mode::Adaptive)
     }
 
     fn parse(mut args: impl Iterator<Item = String>) -> (Self, String) {
@@ -119,7 +122,8 @@ impl Options {
                         "portfolio" => Mode::Portfolio,
                         "static" => Mode::Static,
                         "dynamic" => Mode::Dynamic,
-                        _ => panic!("expected race, portfolio, static or dynamic"),
+                        "adaptive" => Mode::Adaptive,
+                        _ => panic!("expected race, portfolio, static, dynamic or adaptive"),
                     }
                 }
                 "--share" => {
@@ -141,6 +145,7 @@ impl Options {
                 "--probes" => opts.probes = value().parse().unwrap(),
                 "--interval" => opts.interval = value().parse().unwrap(),
                 "--split-after" => opts.split_after = value().parse().unwrap(),
+                "--split-warmup" => opts.split_warmup = Some(value().parse().unwrap()),
                 "--share-max-size" => opts.size = value().parse().unwrap(),
                 "--share-max-lbd" => opts.lbd = value().parse().unwrap(),
                 "--check-shared" => opts.check = true,
@@ -158,8 +163,12 @@ impl Options {
         assert!(opts.max > 0 && opts.threads > 0 && opts.probes > 0);
         assert!(opts.interval > 0 && opts.interval <= i64::MAX as u64);
         assert!(
-            opts.split_after == 0 || opts.mode == Mode::Dynamic,
-            "--split-after requires dynamic mode"
+            opts.split_after == 0 || matches!(opts.mode, Mode::Dynamic | Mode::Adaptive),
+            "--split-after requires dynamic or adaptive mode"
+        );
+        assert!(
+            opts.split_warmup.is_none() || opts.mode == Mode::Adaptive,
+            "--split-warmup requires adaptive mode"
         );
         assert!(
             !opts.partitioned() || opts.flows.len() == 1,
@@ -177,7 +186,7 @@ impl Options {
             opts.cubes == 0 || opts.partitioned(),
             "--cubes requires a partition"
         );
-        (opts, url.expect("usage: numlin_sat_coop [--mode portfolio|race|static|dynamic] [--threads N] [--flows on,diagonal,left,right] [--share all|edges|none] [--max M] URL"))
+        (opts, url.expect("usage: numlin_sat_coop [--mode portfolio|race|static|dynamic|adaptive] [--threads N] [--flows on,diagonal,left,right] [--share all|edges|none] [--max M] URL"))
     }
 }
 
@@ -237,6 +246,7 @@ fn worker(id: usize, clues: &[Vec<Option<i32>>], opts: &Options, team: &Team) ->
         if id == 0 && partitioned {
             let target = match (opts.mode, opts.cubes) {
                 (Mode::Static, 0) => 2 * capacity,
+                (Mode::Adaptive, 0) if capacity > 1 => 8 * capacity,
                 (_, 0) => 1,
                 (_, count) => count,
             };
@@ -311,16 +321,16 @@ fn worker(id: usize, clues: &[Vec<Option<i32>>], opts: &Options, team: &Team) ->
             }
             exchange.receive(&state.pool, &mut batch);
             // Allow imports even when the current branch is too young to split.
-            let donate = partitioned
-                && opts.mode == Mode::Dynamic
-                && state.work.pending < capacity
-                && solver.conflicts() - last_split >= opts.split_after.max(1);
+            let total = solver.conflicts();
+            let age = total - last_split;
+            let donate = partitioned && state.work.can_donate(capacity, total, age, opts);
             drop(state);
             exchange.install(&mut solver, batch);
             if donate {
                 if let Some(p) = candidates.pick(&mut solver, &path) {
                     let mut state = team.state.lock().unwrap();
-                    if state.winner.is_none() && state.work.pending < capacity {
+                    // The queue and finished-cube distribution can change during lookahead.
+                    if state.winner.is_none() && state.work.can_donate(capacity, total, age, opts) {
                         state.work.divide(&mut path, p);
                         last_split = solver.conflicts();
                         team.ready.notify_one();
@@ -382,7 +392,12 @@ impl Drop for WakeOnPanic<'_> {
 
 /// Replay every edge of each answer in a newly built, unsplit model without
 /// flow or imports. Report distances only, so logs do not expose the grids.
-fn check_answers(clues: &[Vec<Option<i32>>], model: NumlinOptions, answers: &[Answer], quiet: bool) {
+fn check_answers(
+    clues: &[Vec<Option<i32>>],
+    model: NumlinOptions,
+    answers: &[Answer],
+    quiet: bool,
+) {
     use cspuz_rs_puzzles::puzzles::numlin::enumerate_answers_numlin_with_options;
     let base = NumlinOptions {
         flow: Flow::Off,
@@ -407,7 +422,10 @@ fn check_answers(clues: &[Vec<Option<i32>>], model: NumlinOptions, answers: &[An
             .collect();
         assert!(!differences.contains(&0), "duplicate answer {}", i + 1);
         if !quiet {
-            println!("verified answer {}: edge differences {differences:?}", i + 1);
+            println!(
+                "verified answer {}: edge differences {differences:?}",
+                i + 1
+            );
         }
         previous.push(edges);
     }

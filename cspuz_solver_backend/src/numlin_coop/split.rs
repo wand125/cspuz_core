@@ -1,4 +1,4 @@
-use super::{Lit, NumlinSearch, Split};
+use super::{Lit, Mode, NumlinSearch, Options, Split};
 use std::collections::{HashSet, VecDeque};
 
 pub(super) type Path = Vec<Lit>;
@@ -98,6 +98,48 @@ impl Partition {
 
     pub fn claim(&mut self) -> Option<Path> {
         self.queue.pop_front()
+    }
+
+    // Age counts only conflicts since the last split or claim. Both children
+    // have to earn their next split, including the one retained by the donor.
+    pub fn can_donate(&mut self, capacity: usize, total: u64, age: u64, opts: &Options) -> bool {
+        if self.pending >= capacity {
+            return false;
+        }
+        match opts.mode {
+            Mode::Dynamic => return age >= opts.split_after.max(1),
+            // Give static splitting a chance on short runs. Once this solver
+            // has accumulated enough work across claims, use a shorter delay
+            // per child to spread an expensive tail.
+            Mode::Adaptive if total >= opts.split_warmup.unwrap_or(262_144) => (),
+            _ => return false,
+        }
+        // Most leaves can be nearly free, so a multiple of the median alone
+        // would allow a split at every exchange.
+        let minimum = if opts.split_after == 0 {
+            16_384
+        } else {
+            opts.split_after
+        };
+        if age < minimum {
+            return false;
+        }
+        if self.pending == 1 {
+            return true;
+        }
+        let n = self.sizes.len();
+        if n == 0 {
+            return false;
+        }
+        // Only the multiset matters for the final statistics. Compare with
+        // four times the median, keeping half-integers for even counts.
+        let (left, &mut upper, _) = self.sizes.select_nth_unstable(n / 2);
+        let lower = if n % 2 == 0 {
+            *left.iter().max().unwrap()
+        } else {
+            upper
+        };
+        age >= lower.saturating_add(upper).saturating_mul(2)
     }
 
     pub fn complete(&mut self, path: Path, conflicts: u64) {
