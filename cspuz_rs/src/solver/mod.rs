@@ -432,6 +432,11 @@ impl<'a> Solver<'a> {
         self.solver.encoded_bool_literal(var.data.0)
     }
 
+    /// SAT literals for the increasing thresholds of an order-encoded variable.
+    pub fn order_literals(&self, var: &IntVar) -> Option<&[cspuz_core::sat::Lit]> {
+        self.solver.order_literals(var.data.0)
+    }
+
     pub fn solve_encoded_with_assumptions(
         &mut self,
         assumptions: &[cspuz_core::sat::Lit],

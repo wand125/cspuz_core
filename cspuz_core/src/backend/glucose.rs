@@ -25,6 +25,16 @@ extern "C-unwind" {
     fn Glucose_NumLearnts(solver: *mut Opaque) -> i32;
     fn Glucose_GetLearnt(solver: *mut Opaque, i: i32, out: *mut Lit) -> i32;
     fn Glucose_AddLearnt(solver: *mut Opaque, lits: *const Lit, n: i32) -> i32;
+    fn Glucose_SetExportLimits(solver: *mut Opaque, size: i32, lbd: u32);
+    fn Glucose_DrainExports(solver: *mut Opaque, out: *mut i32) -> usize;
+    fn Glucose_PickSplit(
+        solver: *mut Opaque,
+        prefix: *const Lit,
+        n: i32,
+        candidates: *const Lit,
+        m: i32,
+        limit: i32,
+    ) -> i32;
     fn Glucose_TrackDependencies(solver: *mut Opaque);
     fn Glucose_AddCubeUnit(solver: *mut Opaque, lit: Lit) -> i32;
     fn Glucose_GetIndependentLearnt(solver: *mut Opaque, i: i32, out: *mut Lit, max_size: i32, max_lbd: u32) -> i32;
@@ -492,6 +502,47 @@ impl Solver {
 
     pub fn num_learnts(&self) -> usize {
         unsafe { Glucose_NumLearnts(self.ptr) as usize }
+    }
+
+    /// Start a new stream of learned clauses. Zero size disables buffering,
+    /// zero LBD accepts any LBD. Drain regularly between bounded solves.
+    pub fn set_export_limits(&mut self, size: usize, lbd: u32) {
+        unsafe { Glucose_SetExportLimits(self.ptr, size.try_into().unwrap(), lbd) }
+    }
+
+    /// Clauses also depend on any permanent blockers installed by the caller.
+    pub fn drain_exports(&mut self) -> Vec<Vec<Lit>> {
+        let n = unsafe { Glucose_DrainExports(self.ptr, std::ptr::null_mut()) };
+        if n == 0 {
+            return vec![];
+        }
+        let mut data = vec![0; n];
+        // Both calls borrow the same solver exclusively, with no search in between.
+        unsafe { assert_eq!(Glucose_DrainExports(self.ptr, data.as_mut_ptr()), n) };
+        let mut clauses = vec![];
+        let mut rest = data.as_slice();
+        while let Some((&len, tail)) = rest.split_first() {
+            let (clause, next) = tail.split_at(len as usize);
+            clauses.push(clause.iter().copied().map(Lit).collect());
+            rest = next;
+        }
+        clauses
+    }
+
+    /// Rank up to `limit` open variables by the product of both trail extensions.
+    pub fn pick_split(&mut self, prefix: &[Lit], candidates: &[Lit], limit: usize) -> Option<Lit> {
+        self.validate_lits(prefix.iter().chain(candidates));
+        let best = unsafe {
+            Glucose_PickSplit(
+                self.ptr,
+                prefix.as_ptr(),
+                prefix.len().try_into().unwrap(),
+                candidates.as_ptr(),
+                candidates.len().try_into().unwrap(),
+                limit.try_into().unwrap(),
+            )
+        };
+        (best >= 0).then(|| candidates[best as usize])
     }
 
     /// Enable tracking before adding any cube units. Existing root facts are global.
@@ -1076,6 +1127,34 @@ mod incremental_tests {
     }
 
     #[test]
+    fn assumption_stream_and_lookahead() {
+        for (size, lbd, exported) in [(0, 0, false), (1, 0, false), (2, 1, false), (2, 2, true)] {
+            let mut solver = Solver::new();
+            let x = solver.new_var().as_lit(false);
+            let y = solver.new_var().as_lit(false);
+            let z = solver.new_var().as_lit(false);
+            solver.add_clause(&[x, y, z]);
+            solver.add_clause(&[x, y, !z]);
+            solver.set_export_limits(size, lbd);
+            // Under !x, one polarity of y fails, but z can go either way.
+            assert_eq!(solver.pick_split(&[!x], &[x, y, z], 3), Some(z));
+            assert_eq!(solver.pick_split(&[x, !x], &[z], 1), None);
+            assert!(solver.drain_exports().is_empty());
+            assert_eq!(solver.solve_with_assumptions_limited(&[!x, !y]), Some(false));
+            let mut clauses = solver.drain_exports();
+            assert_eq!(clauses.len(), usize::from(exported));
+            if exported {
+                clauses[0].sort_unstable();
+                assert_eq!(clauses[0], vec![x, y]);
+            }
+            assert!(solver.add_learnt(&[x, y]));
+            assert!(solver.drain_exports().is_empty());
+            assert_eq!(solver.solve_with_assumptions_limited(&[x, !y]), Some(true));
+            assert_eq!(solver.solve_with_assumptions_limited(&[!x, y]), Some(true));
+        }
+    }
+
+    #[test]
     fn independent_units_are_exported_and_cube_units_stay_local() {
         let mut solver = Solver::new();
         let x = solver.new_var().as_lit(false);
@@ -1088,7 +1167,9 @@ mod incremental_tests {
         }
         solver.track_dependencies();
         assert!(solver.add_cube_unit(c));
+        solver.set_export_limits(1, 1);
         assert!(solver.solve_without_model());
+        assert_eq!(solver.drain_exports(), vec![vec![x]]);
         let clauses = solver.independent_learnts(30, 0);
         assert!(clauses.contains(&vec![x]), "independent learned unit missing: {clauses:?}");
         assert!(!clauses.contains(&vec![z]));

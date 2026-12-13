@@ -296,6 +296,10 @@ impl EncodeMap {
         self.bool_map[lit.var].map(|l| if lit.negated { !l } else { l })
     }
 
+    pub(crate) fn order_literals(&self, var: IntVar) -> Option<&[Lit]> {
+        Some(&self.int_map[var].as_ref()?.order_encoding.as_ref()?.lits)
+    }
+
     pub(crate) fn get_int_value_checked(
         &self,
         model: &SATModel,

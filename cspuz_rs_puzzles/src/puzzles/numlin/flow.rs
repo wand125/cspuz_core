@@ -10,7 +10,7 @@ use super::NumlinFlow;
 use std::collections::BTreeMap;
 
 use cspuz_rs::graph::BoolGridEdges;
-use cspuz_rs::solver::{BoolVarArray1D, Solver, FALSE};
+use cspuz_rs::solver::{BoolVarArray1D, IntVar, Solver, FALSE};
 
 type Point = (usize, usize);
 
@@ -19,6 +19,7 @@ pub(super) fn add_constraints(
     clues: &[Vec<Option<i32>>],
     lines: &BoolGridEdges,
     mode: NumlinFlow,
+    mut cuts: Option<&mut Vec<IntVar>>,
 ) {
     let (h, w) = crate::util::infer_shape(clues);
     let mut ends = BTreeMap::<i32, Vec<Point>>::new();
@@ -55,7 +56,7 @@ pub(super) fn add_constraints(
             supply[y2][x2] = -sign;
         }
         if changed {
-            add_projection(solver, lines, &supply, &parity, i == 0);
+            add_projection(solver, lines, &supply, &parity, i == 0, cuts.as_deref_mut());
         }
     }
 }
@@ -92,6 +93,7 @@ fn add_projection(
     supply: &[Vec<i64>],
     parity: &BoolVarArray1D,
     encode_edge_parity: bool,
+    cuts: Option<&mut Vec<IntVar>>,
 ) {
     let (h, w) = crate::util::infer_shape(supply);
     let stride = w + 1;
@@ -156,6 +158,16 @@ fn add_projection(
     let heights: Vec<_> = (0..n)
         .map(|i| solver.int_var(to_i32(low[i]), to_i32(high[i])))
         .collect();
+    if let Some(cuts) = cuts {
+        // Retain handles only. Splitting must not change the base encoding.
+        for y in 1..h {
+            for x in 1..w {
+                if y == h / 2 || x == w / 2 {
+                    cuts.push(heights[y * stride + x].clone());
+                }
+            }
+        }
+    }
     for i in 0..n {
         for &(j, d) in &arcs[i] {
             solver.add_expr(heights[j].ge(&heights[i] + to_i32(d)));

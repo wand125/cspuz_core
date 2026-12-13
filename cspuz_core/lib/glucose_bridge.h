@@ -1,3 +1,4 @@
+#include <cstddef>
 #include <cstdint>
 
 #include "core/Constraint.h"
@@ -43,6 +44,9 @@ uint64_t Glucose_EncodingFingerprint(Glucose::Solver*);
 int32_t Glucose_NumLearnts(Glucose::Solver*);
 int32_t Glucose_GetLearnt(Glucose::Solver*, int32_t, int32_t*);
 int32_t Glucose_AddLearnt(Glucose::Solver*, const int32_t*, int32_t);
+void Glucose_SetExportLimits(Glucose::Solver*, int32_t, uint32_t);
+size_t Glucose_DrainExports(Glucose::Solver*, int32_t*);
+int32_t Glucose_PickSplit(Glucose::Solver*, const int32_t*, int32_t, const int32_t*, int32_t, int32_t);
 void Glucose_TrackDependencies(Glucose::Solver*);
 int32_t Glucose_AddCubeUnit(Glucose::Solver*, int32_t);
 int32_t Glucose_GetIndependentLearnt(Glucose::Solver*, int32_t, int32_t*, int32_t, uint32_t);

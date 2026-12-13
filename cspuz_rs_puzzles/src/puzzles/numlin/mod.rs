@@ -8,6 +8,8 @@ use cspuz_rs::solver::{any, Config, Solver};
 mod flow;
 mod propagator;
 mod rules;
+mod search;
+pub use search::NumlinSearch;
 
 pub use cspuz_core::sat::Lit as NumlinSatLiteral;
 pub use rules::NumlinRules;
@@ -31,7 +33,7 @@ pub struct NumlinOptions {
 
 /// Whether to add the redundant flow constraints of `flow.rs` to the SAT model.
 /// They never change the answer set; they only affect solving time.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum NumlinFlow {
     /// On for boards of at least 225 cells (15x15), off below: upstream's crossover.
     #[default]
@@ -126,7 +128,7 @@ fn enumerate_answers_numlin_impl_with_options(
     fixed: &[FixedEdge],
     options: NumlinOptions,
 ) -> Vec<graph::BoolGridEdgesModel> {
-    let (solver, is_line) = build_model(clues, use_propagator, fixed, options);
+    let (solver, is_line) = build_model(clues, use_propagator, fixed, options, None);
     solver
         .answer_iter()
         .take(if options.short_only {
@@ -143,6 +145,7 @@ fn build_model(
     use_propagator: bool,
     fixed: &[FixedEdge],
     options: NumlinOptions,
+    cuts: Option<&mut Vec<cspuz_rs::solver::IntVar>>,
 ) -> (Solver<'static>, graph::BoolGridEdges) {
     let (h, w) = util::infer_shape(clues);
     // The reference model without the propagator stays as it is; the log encoding would
@@ -172,7 +175,7 @@ fn build_model(
     solver.add_answer_key_bool(&is_line.horizontal);
     solver.add_answer_key_bool(&is_line.vertical);
     if use_flow {
-        flow::add_constraints(&mut solver, clues, &is_line, options.flow);
+        flow::add_constraints(&mut solver, clues, &is_line, options.flow, cuts);
     }
 
     for &(horizontal, y, x, value) in fixed {
@@ -446,7 +449,7 @@ impl NumlinAssumptionSolver {
     /// propagation and simplification apply to them). Learned clauses from such a solver must
     /// not be shared with solvers that have different fixed edges.
     pub fn with_fixed(clues: &[Vec<Option<i32>>], fixed: &[FixedEdge], options: NumlinOptions) -> Self {
-        let (mut solver, lines) = build_model(clues, true, fixed, options);
+        let (mut solver, lines) = build_model(clues, true, fixed, options, None);
         let feasible = solver.encode();
         let base_vars = solver.glucose().num_var() as usize;
         let fingerprint = solver.glucose().encoding_fingerprint();

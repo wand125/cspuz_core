@@ -1806,7 +1806,6 @@ lbool Solver::search(int nof_conflicts) {
                     stats[nbPermanentLearnts]++;
                 } else {
                     cr = ca.alloc(learnt_clause, true);
-                    ca[cr].setLBD(nblevels);
                     ca[cr].setOneWatched(false);
                     learnts.push(cr);
                     claBumpActivity(ca[cr]);
@@ -1815,7 +1814,8 @@ lbool Solver::search(int nof_conflicts) {
                 ca[cr].setSizeWithoutSelectors(szWithoutSelectors);
 #endif
                 ca[cr].setDependent(track_dependencies && learnt_dependent);
-                if (track_dependencies) ca[cr].setLBD(nblevels);
+                // The export hook needs the original LBD for permanent clauses too.
+                ca[cr].setLBD(nblevels);
                 if(nblevels <= 2) { stats[nbDL2]++; } // stats
                 if(ca[cr].size() == 2) stats[nbBin]++; // stats
                 attachClause(cr);

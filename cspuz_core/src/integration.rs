@@ -277,6 +277,11 @@ impl<'a> IntegratedSolver<'a> {
         }
     }
 
+    /// Increasing thresholds of an order-encoded variable, when available.
+    pub fn order_literals(&self, var: IntVar) -> Option<&[Lit]> {
+        self.encode_map.order_literals(self.normalize_map.get_int_var(var)?)
+    }
+
     /// Solve an already encoded CSP. Assumptions do not change the CSP.
     pub fn solve_encoded_with_assumptions(&mut self, assumptions: &[Lit]) -> Option<Model<'_>> {
         if !self.sat.solve_with_assumptions(assumptions) {

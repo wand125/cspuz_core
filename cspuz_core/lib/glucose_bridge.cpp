@@ -1,5 +1,7 @@
 #include "glucose_bridge.h"
 
+#include <algorithm>
+
 #include "core/Solver.h"
 #include "mtl/Sort.h"
 #include "constraints/DirectEncodingExtension.h"
@@ -11,7 +13,89 @@ namespace Glucose {
 
 // Access protected clause storage without exposing it in the upstream solver API.
 class BridgeSolver : public Solver {
+    int export_size = 0;
+    unsigned export_lbd = 0;
+    std::vector<int32_t> exports;
+
+    // Buffer at creation time. Database reduction and imports cannot make us
+    // miss or re-export a clause. The consumer must keep the same base formula.
+    void parallelExportUnaryClause(Lit p) override {
+        if (export_size && !(track_dependencies && learnt_dependent)) {
+            exports.push_back(1);
+            exports.push_back(toInt(p));
+        }
+    }
+    void parallelExportClauseDuringSearch(Clause& c) override {
+        if (c.size() > export_size || (export_lbd && c.lbd() > export_lbd) || c.dependent())
+            return;
+        exports.push_back(c.size());
+        for (int i = 0; i < c.size(); ++i) exports.push_back(toInt(c[i]));
+    }
+
 public:
+    void setExportLimits(int size, unsigned lbd) {
+        exports.clear();
+        export_size = size;
+        export_lbd = lbd;
+    }
+    size_t drainExports(int32_t* out) {
+        size_t n = exports.size();
+        if (out) {
+            std::copy(exports.begin(), exports.end(), out);
+            exports.clear();
+        }
+        return n;
+    }
+
+    // Look ahead only to rank complementary splits, never to discard a branch.
+    // Use the regular decision stack so custom propagators see matching undos.
+    int pickSplit(const int32_t* prefix, int n, const int32_t* candidates, int m, int limit) {
+        assert(decisionLevel() == 0);
+        if (!ok) return -1;
+        if (hasConflict(propagate())) {
+            ok = false;
+            return -1;
+        }
+        newDecisionLevel();
+        for (int i = 0; i < n; ++i) {
+            Lit p{prefix[i]};
+            if (value(p) == l_Undef) uncheckedEnqueue(p);
+            if (value(p) == l_False || hasConflict(propagate())) {
+                cancelUntil(0);
+                return -1;
+            }
+        }
+        int best = -1;
+        int64_t score = 0;
+        int saved = phase_saving;
+        phase_saving = 0;
+        for (int i = 0; i < m && limit > 0; ++i) {
+            Lit p{candidates[i]};
+            if (value(p) != l_Undef) continue;
+            --limit;
+            int64_t product = 1;
+            for (Lit q : {p, ~p}) {
+                int before = trail.size();
+                newDecisionLevel();
+                uncheckedEnqueue(q);
+                bool failed = hasConflict(propagate());
+                product *= trail.size() - before;
+                cancelUntil(1);
+                if (failed) {
+                    product = 0;
+                    break;
+                }
+            }
+            if (product > score) {
+                best = i;
+                score = product;
+            }
+        }
+        cancelUntil(0);
+        phase_saving = saved;
+        return best;
+    }
+
     void setReduceDb(int first, int inc) {
         firstReduceDB = first;
         incReduceDB = inc;
@@ -182,6 +266,19 @@ int32_t Glucose_AddLearnt(Glucose::Solver* solver, const int32_t* lits, int32_t 
     Glucose::vec<Glucose::Lit> clause;
     for (int i = 0; i < n; ++i) clause.push(Glucose::Lit{lits[i]});
     return static_cast<Glucose::BridgeSolver*>(solver)->addLearnt(clause);
+}
+
+void Glucose_SetExportLimits(Glucose::Solver* solver, int32_t size, uint32_t lbd) {
+    static_cast<Glucose::BridgeSolver*>(solver)->setExportLimits(size, lbd);
+}
+
+size_t Glucose_DrainExports(Glucose::Solver* solver, int32_t* out) {
+    return static_cast<Glucose::BridgeSolver*>(solver)->drainExports(out);
+}
+
+int32_t Glucose_PickSplit(Glucose::Solver* solver, const int32_t* prefix, int32_t n,
+                          const int32_t* candidates, int32_t m, int32_t limit) {
+    return static_cast<Glucose::BridgeSolver*>(solver)->pickSplit(prefix, n, candidates, m, limit);
 }
 
 int32_t Glucose_NumVar(const Glucose::Solver* solver) {

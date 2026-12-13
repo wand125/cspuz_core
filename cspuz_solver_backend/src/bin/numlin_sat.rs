@@ -1,4 +1,5 @@
 //! Native driver for the SAT-based Numberlink solver used by cspuz-solver2 (web).
+//! Use --enumeration-stats for ordinary enumeration or --stats for assumption mode.
 //! usage: numlin_sat [--rules off|diag|wedge|g2|diag,wedge,g2] [--full-cover] [--short-only] [--log-encoding] [--flow auto|on|off|diagonal|left|right] [--max N] URL   (N = max answers to enumerate; default 2 = uniqueness check)
 use cspuz_rs_puzzles::puzzles::numlin::{
     NumlinAssumptionSolver,
@@ -14,6 +15,7 @@ fn main() {
     let mut reduce_db: Option<(i32, i32)> = None;
     let mut no_learn = false;
     let mut stats = false;
+    let mut enumeration_stats = false;
     let mut max = 2usize;
     let mut url = None;
     let mut options = NumlinOptions::default();
@@ -44,6 +46,8 @@ fn main() {
             no_learn = true;
         } else if a == "--stats" {
             stats = true;
+        } else if a == "--enumeration-stats" {
+            enumeration_stats = true;
         } else if a == "--rnd-freq" {
             rnd_freq = args.next().and_then(|v| v.parse().ok());
         } else if a == "--reduce-db" {
@@ -54,8 +58,9 @@ fn main() {
             url = Some(a);
         }
     }
-    if rnd_freq.is_some() || reduce_db.is_some() || no_learn {
+    if rnd_freq.is_some() || reduce_db.is_some() || no_learn || enumeration_stats {
         Config::set_default(Config {
+            record_perf_stats_thread_local: enumeration_stats,
             glucose_random_var_freq: rnd_freq,
             glucose_reduce_db: reduce_db,
             glucose_no_learn: if no_learn { Some(true) } else { None },
@@ -77,7 +82,12 @@ fn main() {
         println!("decisions: {d}\npropagations: {p}\nconflicts: {c}");
         answers
     } else {
-        enumerate_answers_numlin_with_options(&problem, max, &[], options)
+        let answers = enumerate_answers_numlin_with_options(&problem, max, &[], options);
+        if enumeration_stats {
+            let stats = cspuz_rs::solver::thread_local_perf_stats();
+            println!("conflicts: {}", stats.conflicts());
+        }
+        answers
     };
     if options.short_only {
         println!(
