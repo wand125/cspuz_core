@@ -48,6 +48,47 @@ earlier 1,031.6 s. The effect depends on the board: on g34_nl5, upstream's
 single solve with these constraints (commit 6fcd631) took 2,309 s under similar
 load, against 348 s for the cube driver without them.
 
+## Cooperative flow search
+
+Same machine, one-minute load 8 to 31 of 24 threads, so the seconds are
+indicative; conflict counts do not depend on the load. Single is
+`numlin_sat --rules off --flow on --max 2 --enumeration-stats` on one thread
+(one run; a range where two runs at different load exist, with identical
+conflict counts). Cooperative is `numlin_sat_coop --threads 8 --mode adaptive`
+with its defaults: the same model in every worker, cubes split on flow
+thresholds, learned clauses of at most 8 literals and LBD 4 exchanged every
+512 conflicts. Seconds are the median of two runs, g34_nl5 a single run;
+conflicts are summed over all workers. Every run reported one answer.
+
+| Board (25×25) | Single s | Single conflicts | 8 workers s | Total conflicts | Leaves | Largest leaf |
+|---|---:|---:|---:|---:|---:|---:|
+| pp26_nl27 | 30.5 | 135,105 | 6.8 | 191,313 | 64 | 23,707 |
+| p2593 | 95.9–96.8 | 387,383 | 24.4 | 552,935 | 64 | 142,770 |
+| p113136 | 112.5–143.1 | 323,457 | 15.3 | 356,957 | 64 | 47,360 |
+| p7934 | 421.9–455.9 | 1,048,278 | 58.6 | 1,278,312 | 64 | 207,233 |
+| g36nl05 | 888.8–1,248.2 | 2,177,229 | 211.8 | 3,242,618 | 94 | 192,559 |
+| p14492 | 1,065.4–1,595.0 | 2,923,244 | 159.5 | 3,171,819 | 94 | 259,011 |
+| g34_nl5 | 3,718.5 | 4,902,207 | 837.8 | 10,909,516 | 99 | 892,440 |
+
+Where the cubes are cut decides the cost. Total conflicts relative to the
+single search with four workers on p2592, p10157, p5241, p7933 and pp26_nl27:
+eight cubes cut on flow thresholds with the exchange 0.94 to 1.52 (geometric
+mean 1.09), the same cubes without the exchange 1.39 to 1.87, and eight cubes
+cut on edge variables with the exchange 1.61 to 2.32. Row-prefix cubes with
+the same exchange, measured on four of these boards, needed 2.42 to 5.47
+times.
+
+The three split policies on the seven boards above, eight workers, geometric
+mean over the boards: `--mode dynamic --cubes 16` 72.1 s, `--mode static
+--cubes 64` 66.3 s, `--mode adaptive` 63.5 s. Static cubes keep the total work lowest
+(g36nl05: 133 to 174 s) but leave one leaf with about a fifth of the search
+(p14492: 226 to 227 s against 132 to 161 s for the dynamic split); the adaptive
+policy stays static on the short boards and splits only on the long ones.
+
+g34_nl5 is the exception: every flow-threshold policy doubles the work there,
+and the row-prefix cube driver with flow (`numlin_sat_cube --threads 8`, as
+run by numlin-solver's `--engine sat`) took 405 to 419 s.
+
 ## Cube-generator replacement
 
 CPU: AMD Ryzen 9 9950X, x86_64 Linux, Rust 1.98.0. Two interleaved repetitions
