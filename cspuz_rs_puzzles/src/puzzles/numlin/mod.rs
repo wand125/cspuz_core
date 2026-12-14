@@ -5,13 +5,14 @@ use cspuz_rs::serializer::{
 };
 use cspuz_rs::solver::{any, Config, Solver};
 
+mod flow;
 mod propagator;
 mod rules;
 
 pub use cspuz_core::sat::Lit as NumlinSatLiteral;
 pub use rules::NumlinRules;
 
-/// Optional shortening canonicalizations. Existing entry points keep their old behavior.
+/// Solver options. The defaults keep the answer sets of the existing entry points.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct NumlinOptions {
     pub rules: NumlinRules,
@@ -24,6 +25,42 @@ pub struct NumlinOptions {
     /// Omit the per-cell clue-id integer variables; connectivity and clue matching are then
     /// enforced by the path propagator alone (the diag rule, which needs the ids, is skipped).
     pub edges_only: bool,
+    /// Redundant flow (cut) constraints. Ignored with `log_encoding`.
+    pub flow: NumlinFlow,
+}
+
+/// Whether to add the redundant flow constraints of `flow.rs` to the SAT model.
+/// They never change the answer set; they only affect solving time.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum NumlinFlow {
+    /// On for boards of at least 225 cells (15x15), off below: upstream's crossover.
+    #[default]
+    Auto,
+    On,
+    Off,
+}
+
+impl NumlinFlow {
+    fn enabled(self, height: usize, width: usize) -> bool {
+        match self {
+            NumlinFlow::Auto => height * width >= 15 * 15,
+            NumlinFlow::On => true,
+            NumlinFlow::Off => false,
+        }
+    }
+}
+
+impl std::str::FromStr for NumlinFlow {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "auto" => Ok(NumlinFlow::Auto),
+            "on" => Ok(NumlinFlow::On),
+            "off" => Ok(NumlinFlow::Off),
+            _ => Err(format!("flow must be auto, on or off, not {s:?}")),
+        }
+    }
 }
 
 pub fn enumerate_answers_numlin(
@@ -99,6 +136,9 @@ fn build_model(
     options: NumlinOptions,
 ) -> (Solver<'static>, graph::BoolGridEdges) {
     let (h, w) = util::infer_shape(clues);
+    // The reference model without the propagator stays as it is; the log encoding would
+    // turn the flow heights into bit vectors and lose the binary clauses.
+    let use_flow = use_propagator && !options.log_encoding && options.flow.enabled(h, w);
 
     let mut solver = if options.log_encoding {
         // `use_log_encoding` is already the default and never selects the log encoding for
@@ -108,6 +148,13 @@ fn build_model(
             force_use_log_encoding: true,
             ..Config::default()
         })
+    } else if use_flow {
+        // Encode the flow difference inequalities as binary clauses.
+        Solver::with_config(Config {
+            use_log_encoding: false, // Match Solver::new().
+            native_linear_encoding_terms: 0,
+            ..Config::default()
+        })
     } else {
         Solver::new()
     };
@@ -115,6 +162,9 @@ fn build_model(
     let is_line = graph::GridEdges::new(&mut solver, (h - 1, w - 1));
     solver.add_answer_key_bool(&is_line.horizontal);
     solver.add_answer_key_bool(&is_line.vertical);
+    if use_flow {
+        flow::add_constraints(&mut solver, clues, &is_line);
+    }
 
     for &(horizontal, y, x, value) in fixed {
         let var = if horizontal {

@@ -20,6 +20,7 @@ impl Options {
         sat.full_cover = v.get("full_cover").boolean(false);
         sat.short_only = v.get("short_only").boolean(false);
         sat.log_encoding = v.get("log_encoding").boolean(false);
+        sat.flow = v.get("flow").string("auto").parse().map_err(|e| format!("invalid flow: {e}"))?;
         let cube = match v.get("cube_rules").string("strong") {
             "strong" => strong_options(),
             "off" => SolveOptions::default(),

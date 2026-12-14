@@ -507,3 +507,121 @@ fn test_numlin_assumption_cubes_and_sharing() {
         }
     }
 }
+
+fn sorted_flat(answers: &[graph::BoolGridEdgesModel]) -> Vec<Vec<bool>> {
+    let mut flat: Vec<_> = answers.iter().map(answer_flat).collect();
+    flat.sort();
+    flat
+}
+
+fn with_flow(problem: &Problem, flow: NumlinFlow, options: NumlinOptions) -> Vec<Vec<bool>> {
+    sorted_flat(&enumerate_answers_numlin_with_options(
+        problem,
+        usize::MAX,
+        &[],
+        NumlinOptions { flow, ..options },
+    ))
+}
+
+// The flow constraints are redundant: every option set keeps its answers.
+#[test]
+fn test_numlin_flow_keeps_answers() {
+    for (height, width) in [(6, 6), (7, 8), (8, 7), (9, 9)] {
+        for seed in 0..8 {
+            let seed = (height * 10000 + width * 100 + seed) as u64;
+            let Some(problem) = instance_generator::generate_instance_by_csp(height, width, seed)
+            else {
+                continue;
+            };
+            let reference =
+                sorted_flat(&enumerate_answers_numlin_impl(&problem, usize::MAX, false, &[]));
+            let plain = NumlinOptions::default();
+            assert_eq!(with_flow(&problem, NumlinFlow::On, plain), reference);
+            assert_eq!(with_flow(&problem, NumlinFlow::Off, plain), reference);
+            for rules in ["wedge", "diag,wedge,g2"] {
+                for full_cover in [false, true] {
+                    let options = NumlinOptions {
+                        rules: rules.parse().unwrap(),
+                        full_cover,
+                        ..Default::default()
+                    };
+                    assert_eq!(
+                        with_flow(&problem, NumlinFlow::On, options),
+                        with_flow(&problem, NumlinFlow::Off, options),
+                        "{height}x{width} seed {seed} rules {rules} full_cover {full_cover}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn test_numlin_flow_projection() {
+    // The first pair changes orientation between the two projections.
+    // The shorter of the two solutions leaves most vertices unused.
+    let two = vec![
+        vec![None, Some(1), None, None],
+        vec![Some(1), Some(2), Some(2), None],
+        vec![None, None, None, None],
+    ];
+    let crossed = vec![
+        vec![Some(1), None, Some(2)],
+        vec![None, None, None],
+        vec![Some(2), None, Some(1)],
+    ];
+    let sparse = vec![
+        vec![Some(0), None, None],
+        vec![None, None, None],
+        vec![None, None, Some(0)],
+    ];
+    for (problem, count) in [(two, 2), (crossed, 0), (sparse, 1)] {
+        let answers = with_flow(&problem, NumlinFlow::On, NumlinOptions::default());
+        assert_eq!(answers.len(), count);
+        assert_eq!(
+            answers,
+            sorted_flat(&enumerate_answers_numlin_impl(&problem, usize::MAX, false, &[]))
+        );
+        assert_eq!(answers, with_flow(&problem, NumlinFlow::Off, NumlinOptions::default()));
+    }
+}
+
+#[test]
+fn test_numlin_flow_thin_boards() {
+    let row = vec![Some(1), None, None, Some(1)];
+    let column = row.iter().map(|&v| vec![v]).collect::<Vec<_>>();
+    for problem in [vec![row], column] {
+        let answers = with_flow(&problem, NumlinFlow::On, NumlinOptions::default());
+        assert_eq!(answers, vec![vec![true; 3]]);
+    }
+}
+
+// All fifteen paths have to cross each vertical cut, using its full capacity.
+// 15x15 is also where `NumlinFlow::Auto` starts to add the constraints.
+#[test]
+fn test_numlin_flow_saturated_cuts() {
+    let mut problem = vec![vec![None; 15]; 15];
+    for y in 0..15 {
+        problem[y][0] = Some(y as i32 + 1);
+        problem[y][14] = Some(y as i32 + 1);
+    }
+    let answers = enumerate_answers_numlin(&problem, 2);
+    assert_eq!(answers.len(), 1);
+    assert!(answers[0].horizontal.iter().flatten().all(|&v| v));
+    assert!(answers[0].vertical.iter().flatten().all(|&v| !v));
+}
+
+// A label that does not occur exactly twice disables the flow constraints
+// instead of choosing a pairing.
+#[test]
+fn test_numlin_flow_skips_unpaired_labels() {
+    let problem = vec![
+        vec![Some(1), None, Some(1)],
+        vec![None, None, None],
+        vec![Some(1), None, None],
+    ];
+    assert_eq!(
+        with_flow(&problem, NumlinFlow::On, NumlinOptions::default()),
+        with_flow(&problem, NumlinFlow::Off, NumlinOptions::default())
+    );
+}

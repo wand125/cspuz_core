@@ -1,5 +1,5 @@
 //! Native driver for the SAT-based Numberlink solver used by cspuz-solver2 (web).
-//! usage: numlin_sat [--rules off|diag|wedge|g2|diag,wedge,g2] [--full-cover] [--short-only] [--log-encoding] [--max N] URL   (N = max answers to enumerate; default 2 = uniqueness check)
+//! usage: numlin_sat [--rules off|diag|wedge|g2|diag,wedge,g2] [--full-cover] [--short-only] [--log-encoding] [--flow auto|on|off] [--max N] URL   (N = max answers to enumerate; default 2 = uniqueness check)
 use cspuz_rs_puzzles::puzzles::numlin::{
     NumlinAssumptionSolver,
     deserialize_problem, enumerate_answers_numlin_with_options, NumlinOptions,
@@ -32,6 +32,12 @@ fn main() {
             options.log_encoding = true;
         } else if a == "--full-cover" {
             options.full_cover = true;
+        } else if a == "--flow" {
+            options.flow = args
+                .next()
+                .expect("--flow requires auto, on or off")
+                .parse()
+                .unwrap_or_else(|e| panic!("{e}"));
         } else if a == "--edges-only" {
             options.edges_only = true;
         } else if a == "--no-learn" {
@@ -57,7 +63,7 @@ fn main() {
         });
     }
     let url = url.expect(
-        "usage: numlin_sat [--rules off|diag|wedge|g2|diag,wedge,g2] [--full-cover] [--short-only] [--log-encoding] [--max N] URL",
+        "usage: numlin_sat [--rules off|diag|wedge|g2|diag,wedge,g2] [--full-cover] [--short-only] [--log-encoding] [--flow auto|on|off] [--max N] URL",
     );
     if options.short_only {
         max = 1;

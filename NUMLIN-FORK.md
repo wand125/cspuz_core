@@ -1,7 +1,8 @@
 # Numberlink fork
 
 This fork of [semiexp/cspuz_core](https://github.com/semiexp/cspuz_core) adds
-Numberlink SAT options and pruning rules, fixed-edge and assumption APIs,
+Numberlink SAT options and pruning rules, upstream's flow constraints as an
+option, fixed-edge and assumption APIs,
 Glucose interruption, conflict budgets and learned-clause sharing, three native
 drivers, and a C ABI for browser workers.
 
@@ -54,6 +55,17 @@ Short-only asks whether any solution leaves a non-clue cell unused. Diagonal
 and wedge rules select canonical paths and can change raw route counts; G2
 adds a planarity check. Edges-only omits clue-ID integer variables and skips
 the diagonal rule.
+
+`--flow auto|on|off` controls the redundant flow constraints taken from upstream
+cspuz_core ([pull request 338](https://github.com/semiexp/cspuz_core/pull/338)).
+Each pair is oriented and treated as one unit of flow; an integer at every grid
+corner holds the net flow across the cut ending there, and neighbouring corners
+differ by at most one where a line crosses and by a fixed amount elsewhere. The
+constraints do not change any answer set. `auto`, the default in every driver
+and in `NumlinOptions`, enables them on boards of at least 225 cells, as
+upstream does. They are skipped with `--log-encoding` and when a label does not
+occur exactly twice. The web backend reads the same choice from the `flow`
+request field. See [the measurements](benchmarks/numlin/README.md#flow-constraints).
 
 Cube enumeration counts the row-scan canonical partitions, including answers
 completed while splitting. `--exact-count` also performs unrestricted SAT

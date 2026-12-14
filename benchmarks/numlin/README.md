@@ -25,6 +25,29 @@ The sum of cube times measures worker elapsed time, including interrupted work;
 it is distinct from operating-system CPU time. Wall time includes generation
 and scheduling. The magazine puzzle names and timings identify the measurements.
 
+## Flow constraints
+
+CPU: AMD Ryzen 9 9950X, x86_64 Linux, Rust 1.98.0, on a machine shared with other
+jobs (one-minute load 15 to 20 of 24 threads). Each value is the mean of two
+consecutive runs in seconds; the driver's elapsed time includes model
+construction. `--flow off` reproduces the earlier model, `--flow auto` is the
+default. Single is `numlin_sat --max 2` on one thread with rules off; cube is
+`numlin_sat_cube --threads 8 --max 2` with its defaults. Every run reported one
+answer.
+
+| Board | Size | Single, flow off | Single, flow auto | Cube, flow off | Cube, flow auto |
+|---|---|---:|---:|---:|---:|
+| p2592 | 20×20 | 23.91 | 3.73 | 26.74 | 6.72 |
+| p7933 | 20×20 | 41.18 | 11.89 | 32.74 | 8.70 |
+| p10157 | 20×20 | 11.29 | 2.56 | 16.13 | 10.73 |
+| pp26_nl27 | 25×25 | — | 16.14 | — | 34.05 |
+
+The single model gains more than the cube driver. On pp26_nl27, one thread with
+flow is faster than eight cube workers with flow, and both are far below the
+earlier 1,031.6 s. The effect depends on the board: on g34_nl5, upstream's
+single solve with these constraints (commit 6fcd631) took 2,309 s under similar
+load, against 348 s for the cube driver without them.
+
 ## Cube-generator replacement
 
 CPU: AMD Ryzen 9 9950X, x86_64 Linux, Rust 1.98.0. Two interleaved repetitions
