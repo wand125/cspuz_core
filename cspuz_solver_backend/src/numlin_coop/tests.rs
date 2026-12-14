@@ -1,7 +1,7 @@
 use super::*;
 use cspuz_rs_puzzles::puzzles::numlin::enumerate_answers_numlin_with_options;
 
-fn gadgets(n: usize) -> Vec<Vec<Option<i32>>> {
+pub(super) fn gadgets(n: usize) -> Vec<Vec<Option<i32>>> {
     // Independent two-way paths separated by columns of adjacent pairs.
     let mut board = vec![vec![None; n * 6]; 3];
     for i in 0..n {

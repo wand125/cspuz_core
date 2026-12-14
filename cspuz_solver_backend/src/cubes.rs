@@ -370,10 +370,7 @@ mod tests {
 
     #[test]
     fn balancing_preserves_completed_answers_and_partition() {
-        for line in include_str!("../../../rowscan_dfs/tests/fixtures/urls.txt")
-            .lines()
-            .take(2)
-        {
+        for line in include_str!("../tests/fixtures/urls.txt").lines().take(2) {
             let (_, url) = line.split_once(' ').unwrap();
             let p = Problem::from_url(url, 0).unwrap();
             for (minimum, mean, verify) in
@@ -418,7 +415,7 @@ mod tests {
     }
 
     fn ex3() -> Problem {
-        let url = include_str!("../../../rowscan_dfs/tests/fixtures/urls.txt")
+        let url = include_str!("../tests/fixtures/urls.txt")
             .lines()
             .find_map(|line| line.strip_prefix("ex3 "))
             .unwrap();

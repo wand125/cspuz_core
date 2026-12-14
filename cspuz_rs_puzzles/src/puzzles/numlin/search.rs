@@ -51,6 +51,17 @@ impl NumlinSearch {
         self.fingerprint
     }
 
+    /// Indexed by SAT variable number. Only exchange indices between instances
+    /// with the same original encoding fingerprint.
+    pub fn positive_literals(&mut self) -> Vec<Lit> {
+        self.solver
+            .glucose()
+            .all_vars()
+            .into_iter()
+            .map(|var| var.as_lit(false))
+            .collect()
+    }
+
     pub fn is_feasible(&self) -> bool {
         self.feasible
     }

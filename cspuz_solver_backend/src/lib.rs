@@ -11,6 +11,9 @@ pub mod cubes;
 pub mod numlin_cube;
 #[cfg(not(target_family = "wasm"))]
 pub mod numlin_coop;
+#[cfg(target_family = "wasm")]
+#[allow(dead_code)] // Only the message driver is reachable in a Web Worker.
+mod numlin_coop;
 
 #[cfg(test)]
 pub mod testing;

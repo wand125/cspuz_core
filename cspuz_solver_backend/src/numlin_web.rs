@@ -141,7 +141,7 @@ fn solve_answers(p: &Problem, c: &Cube, o: &Options, max: usize) -> Result<(usiz
 
 // Transform original cell coordinates and direction vectors into the SAT model's
 // orientation, then read its edges back in the original up/right/down/left order.
-fn answer_json(horizontal: &[Vec<bool>], vertical: &[Vec<bool>], w: usize, h: usize, k: usize) -> String {
+pub(crate) fn answer_json(horizontal: &[Vec<bool>], vertical: &[Vec<bool>], w: usize, h: usize, k: usize) -> String {
     let position = |mut x: usize, mut y: usize| {
         let (mut tw, mut th) = (w, h);
         if k >= 4 { x = tw - 1 - x; }
@@ -191,6 +191,9 @@ unsafe fn call(url: *const u8, len: usize, input: *const u8, input_len: usize, f
         let value = json::parse(input)?;
         f(url, &value)
     })();
+    reply(result)
+}
+pub(crate) unsafe fn reply(result: Result<String, String>) -> *const u8 {
     let reply = result.unwrap_or_else(|e| format!("{{\"error\":{}}}", json::quote(&e)));
     super::SHARED_ARRAY.clear();
     super::SHARED_ARRAY.extend_from_slice(&(reply.len() as u32).to_le_bytes());

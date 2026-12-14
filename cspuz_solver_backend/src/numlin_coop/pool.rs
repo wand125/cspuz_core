@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 #[derive(Eq, PartialEq, Hash)]
-enum Clause {
+pub(super) enum Clause {
     Local(Flow, Vec<Lit>),
     // (row-major edge index, required value), independent of SAT numbering.
     Edges(Vec<(usize, bool)>),
@@ -87,9 +87,10 @@ pub(super) struct Exchange {
     pub checks: usize,
 }
 
+#[derive(Default)]
 pub(super) struct Batch {
-    answers: Vec<Answer>,
-    clauses: Vec<Arc<Clause>>,
+    pub answers: Vec<Answer>,
+    pub clauses: Vec<Arc<Clause>>,
 }
 
 impl Exchange {

@@ -1,8 +1,10 @@
-//! Native cooperative search. See NUMLIN-FORK.md for the command line.
+//! Cooperative search. See NUMLIN-FORK.md for the native command line.
 mod pool;
 mod split;
 #[cfg(test)]
 mod tests;
+#[cfg(any(target_family = "wasm", test))]
+mod web;
 
 pub use crate::numlin_cube::DriverResult;
 use cspuz_rs::graph::BoolGridEdgesModel as Answer;
@@ -88,6 +90,15 @@ impl Default for Options {
 }
 
 impl Options {
+    fn initial_cubes(&self, capacity: usize) -> usize {
+        match (self.mode, self.cubes) {
+            (Mode::Static, 0) => 2 * capacity,
+            (Mode::Adaptive, 0) if capacity > 1 => 8 * capacity,
+            (_, 0) => 1,
+            (_, count) => count,
+        }
+    }
+
     fn flow(&self, id: usize) -> Flow {
         self.flows[id % self.flows.len()]
     }
@@ -208,9 +219,7 @@ struct Stats {
     checks: usize,
 }
 
-fn worker(id: usize, clues: &[Vec<Option<i32>>], opts: &Options, team: &Team) -> Stats {
-    let flow = opts.flow(id);
-    let seed = opts.seed + (0..id).filter(|&i| opts.flow(i) == flow).count();
+fn configure_seed(seed: usize) {
     if seed > 0 {
         Config::set_default(Config {
             glucose_random_seed: Some(seed as f64 * 1000.0 + 1.0),
@@ -218,6 +227,12 @@ fn worker(id: usize, clues: &[Vec<Option<i32>>], opts: &Options, team: &Team) ->
             ..Config::default()
         });
     }
+}
+
+fn worker(id: usize, clues: &[Vec<Option<i32>>], opts: &Options, team: &Team) -> Stats {
+    let flow = opts.flow(id);
+    let seed = opts.seed + (0..id).filter(|&i| opts.flow(i) == flow).count();
+    configure_seed(seed);
     let model = NumlinOptions { flow, ..opts.model };
     let mut solver = NumlinSearch::new(clues, model);
     let checker = opts.check.then(|| NumlinSearch::new(clues, model));
@@ -244,12 +259,7 @@ fn worker(id: usize, clues: &[Vec<Option<i32>>], opts: &Options, team: &Team) ->
         let mut state = team.state.lock().unwrap();
         state.pool.register(flow, &solver);
         if id == 0 && partitioned {
-            let target = match (opts.mode, opts.cubes) {
-                (Mode::Static, 0) => 2 * capacity,
-                (Mode::Adaptive, 0) if capacity > 1 => 8 * capacity,
-                (_, 0) => 1,
-                (_, count) => count,
-            };
+            let target = opts.initial_cubes(capacity);
             state.work.start(&mut solver, &candidates, target);
             team.ready.notify_all();
         }

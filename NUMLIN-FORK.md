@@ -296,6 +296,17 @@ again, because calls reuse the reply buffer. Browser workers provide concurrency
 cube estimation inside a wasm instance is sequential. Full-cover and short-only
 web requests use an unrestricted SAT root.
 
+`numlin_coop/web.rs` adds `numlin_coop`, a message driver for the cooperative
+flow search with the same calling convention. A wasm instance has no threads,
+so each Web Worker holds one `NumlinSearch` and advances it one conflict budget
+per `step` message. Worker zero also owns the clause pool and the partition:
+`start` checks that every instance reports the same encoding fingerprint, and
+each `sync` commits one step report and returns the next assignments. The page
+only relays messages. The pool, the exchange limits, the split candidates and
+the adaptive donation rule are the ones the native driver uses, and the tests
+compare the answer sets of both drivers with a single flow search. No shared
+memory is involved.
+
 With the Rust `wasm32-unknown-emscripten` target and Emscripten installed, build
 the ES module and wasm bundle from this checkout:
 
