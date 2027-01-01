@@ -56,12 +56,18 @@ fn has_opt(name: &str) -> bool {
 /// - `forest`, `cut`: stronger explanations in the city-count constraint.
 /// - `witness`, `closed`, `lite`: the shape constraint.  `closed` requires a finished city to have an
 ///   identical city touching it, `lite` skips the scan of unfinished cities (needs `closed`).
+///   `incr` (needs `closed` and `lite`) re-checks only the cities whose borders changed since the
+///   last successful check; it reports the same conflicts in the same order, so the search is the
+///   same.  `incrcheck` compares it with the full check on every call, `slowcheck` turns the
+///   shortcuts of `lite` off.
 /// - `euler`, `eulerhi`, `tj`, `tjx`: counting of branch points of the borders per prefecture.
 /// - `twin`: one variable per cell and translation, "this cell's city, moved by t, is a city too".
 ///   `tprune` drops translations that cannot fit, `share` uses one variable for both ends.
 /// - `area`: upper bounds of the city sizes.
 /// - `city`, `size`, `pair`: for small prefectures with a number, cities as explicit numbered sets,
 ///   with their sizes and partners.
+/// - Not used by any model, kept for experiments (they did not pay off in general): `ctouch`,
+///   `poly`, `treereason`, `twin4`, `tcount`, `tline`, `tpref`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum SendaiModel {
     /// The model of upstream cspuz: two lazy constraints only.
@@ -79,7 +85,7 @@ impl SendaiModel {
         match self {
             SendaiModel::Original => "",
             SendaiModel::Cell => {
-                "noverify,forest,cut,witness,twin,closed,tj,tjx,lite,tprune,share,area"
+                "noverify,forest,cut,witness,twin,closed,tj,tjx,lite,tprune,share,area,incr"
             }
             SendaiModel::City => {
                 "noverify,euler,eulerhi,forest,cut,witness,twin,closed,tj,tjx,area,city,size,pair"

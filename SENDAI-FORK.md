@@ -19,6 +19,11 @@ the speed changes. `cspuz_rs_puzzles::puzzles::sendai` offers three models:
   For each side of the city and each translation that makes the copy touch that side, one border
   that differs is enough to explain the conflict. Most shape conflicts are found this way, so the
   scan of unfinished cities is skipped (`lite`).
+- **Incremental check (`incr`).** The shape constraint remembers which cells had a border decided
+  or undone since its last successful check, and which closed cities rely on those cells for
+  their partner. Only those cities are checked again. The conflicts and their order are the same
+  as with the full check, so the search does not change; the check itself gets about ten times
+  cheaper on large boards. `incrcheck` runs both and compares them.
 - **Branch points.** In a prefecture with number k, the borders form a planar graph, and
   `T-junctions + 2 × crossings` is bounded by `2 × (k − 1 + components of the outline − 1)`.
   A border that ends on the outline counts once. When the outline is connected there is a lower
@@ -76,3 +81,10 @@ that is a single prefecture of seven cities, and a 33×30 board with 55 prefectu
 model. `SENDAI_INFO=1` prints the number of translation variables, and `SENDAI_EXCLUDE="H V"`
 forbids a known answer (in the format of `SENDAI_DUMP`), so that "no answer" proves it unique.
 `sendai_check` also reads `SENDAI_DUMP` and `SENDAI_STAT_AT`.
+
+More hooks exist for case analysis by hand: `SENDAI_FIX="H V"` fixes borders (`?` leaves one
+free), `SENDAI_EXCLUDE` takes several patterns separated by `;`, `SENDAI_ONE=1` stops at the
+first answer, and `SENDAI_TWINSET` restricts the translations of cells. The switches `tcount`,
+`tline` and `tpref` (with `SENDAI_PICKROOM`, `SENDAI_TCOUNT_*`, `SENDAI_PICKANY`) let each city
+pick one partner and bound the number of distinct translations in a prefecture by its number of
+cities. They are slower on ordinary boards and no model uses them.
