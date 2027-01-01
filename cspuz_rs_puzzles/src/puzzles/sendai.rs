@@ -6,7 +6,7 @@ use cspuz_rs::serializer::{
     problem_to_url_with_context_pzprxs, url_to_problem, Choice, Combinator, Context, Dict, HexInt,
     Optionalize, RoomsWithValues, Size, Spaces,
 };
-use cspuz_rs::solver::{any, count_true, BoolExpr, Solver, FALSE};
+use cspuz_rs::solver::{any, count_true, sum, BoolExpr, Solver, FALSE};
 
 use cspuz_core::custom_constraints::SimpleCustomConstraint;
 
@@ -1112,6 +1112,226 @@ pub fn solve_sendai_with_config(
                 }
             }
         }
+        if let Ok(spec) = std::env::var("SENDAI_TWINLIST") {
+            // experimental: "y,x" lists the translations that keep a cell of the prefecture of (y, x) inside it
+            let v: Vec<usize> = spec.split(',').map(|s| s.trim().parse().unwrap()).collect();
+            let r = room_of[v[0]][v[1]];
+            let mut ts = std::collections::BTreeSet::new();
+            for &(y, x) in rooms[r].iter() {
+                for &(ty, tx) in twin[y][x].keys() {
+                    if (ty, tx) > (0, 0)
+                        && room_of[(y as i32 + ty) as usize][(x as i32 + tx) as usize] == r
+                    {
+                        ts.insert((ty, tx));
+                    }
+                }
+            }
+            let list: Vec<String> = ts.iter().map(|t| format!("{},{}", t.0, t.1)).collect();
+            eprintln!("info: twinlist {} {}", ts.len(), list.join(" "));
+        }
+        if let Ok(spec) = std::env::var("SENDAI_TWINANY") {
+            // experimental: "y,x,ty,tx" requires two cities S and S + (ty, tx) inside the prefecture of (y, x)
+            let v: Vec<i32> = spec.split(',').map(|s| s.trim().parse().unwrap()).collect();
+            let r = room_of[v[0] as usize][v[1] as usize];
+            let mut some = vec![];
+            for &(y, x) in rooms[r].iter() {
+                for t in [(v[2], v[3]), (-v[2], -v[3])] {
+                    if let Some(x1) = twin[y][x].get(&t) {
+                        if room_of[(y as i32 + t.0) as usize][(x as i32 + t.1) as usize] == r {
+                            some.push(x1.clone());
+                        }
+                    }
+                }
+            }
+            eprintln!("info: twinany over {} cells", some.len());
+            solver.add_expr(any(some));
+        }
+        if has_opt("tcount") {
+            // "tcount": pick one twin for every city.  sel[c][t] = "t is the picked translation of the city of c":
+            // it is a twin of the cell, and the cells of a city share it.  A prefecture with k cities uses at most
+            // k different picked translations.  (The count of cities becomes a count of translations, which the
+            // SAT solver can propagate through the cells.)
+            let min_cells: usize = std::env::var("SENDAI_TCOUNT_MIN")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0);
+            // experimental: SENDAI_TCOUNT_EXT forbids picking a twin inside the same prefecture ("every city of
+            // the prefecture has a twin outside").  The other case is covered by SENDAI_TWINANY.
+            let tcount_ext = std::env::var("SENDAI_TCOUNT_EXT").is_ok();
+            // experimental: SENDAI_PICKROOM="y,x" names a prefecture, and SENDAI_TCOUNT_INT="ty,tx|ty,tx|..." (or
+            // "none") lists the only translations its cities may pick inside it.
+            let parse_classes = |text: &str| -> std::collections::BTreeSet<(i32, i32)> {
+                text.split('|')
+                    .filter(|t| t.contains(','))
+                    .map(|t| {
+                        let v: Vec<i32> = t.split(',').map(|s| s.trim().parse().unwrap()).collect();
+                        (v[0], v[1])
+                    })
+                    .collect()
+            };
+            let pick_room: Option<usize> = std::env::var("SENDAI_PICKROOM").ok().map(|v| {
+                let c: Vec<usize> = v.split(',').map(|s| s.trim().parse().unwrap()).collect();
+                room_of[c[0]][c[1]]
+            });
+            let tcount_int = std::env::var("SENDAI_TCOUNT_INT")
+                .ok()
+                .map(|v| parse_classes(&v));
+            for (i, room) in rooms.iter().enumerate() {
+                let k = match clues[i] {
+                    Some(c) if c >= 1 => c,
+                    _ => continue,
+                };
+                if k as usize >= room.len() || room.len() < min_cells {
+                    continue;
+                }
+                let mut sel: std::collections::BTreeMap<
+                    (usize, usize),
+                    std::collections::BTreeMap<(i32, i32), BoolExpr>,
+                > = std::collections::BTreeMap::new();
+                for &(y, x) in room.iter() {
+                    let mut m = std::collections::BTreeMap::new();
+                    for (&t, v) in &twin[y][x] {
+                        if room_of[(y as i32 + t.0) as usize][(x as i32 + t.1) as usize] == i {
+                            if tcount_ext {
+                                continue;
+                            }
+                            if let (Some(allowed), true) = (&tcount_int, pick_room == Some(i)) {
+                                if !allowed.contains(&t) && !allowed.contains(&(-t.0, -t.1)) {
+                                    continue;
+                                }
+                            }
+                        }
+                        let s = solver.bool_var().expr();
+                        solver.add_expr(s.imp(v.clone()));
+                        m.insert(t, s);
+                    }
+                    solver.add_expr(any(m.values().cloned().collect::<Vec<_>>()));
+                    sel.insert((y, x), m);
+                }
+                let inside = |y: usize, x: usize, t: (i32, i32)| {
+                    room_of[(y as i32 + t.0) as usize][(x as i32 + t.1) as usize] == i
+                };
+                if has_opt("tpref") {
+                    // "tpref": a city that has a twin outside the prefecture picks one of those (no loss: the
+                    // picks are ours to choose).  So a pick inside means that the city has no twin outside.
+                    for &(y, x) in room.iter() {
+                        let outer: Vec<BoolExpr> = twin[y][x]
+                            .iter()
+                            .filter(|(&t, _)| !inside(y, x, t))
+                            .map(|(_, v)| v.clone())
+                            .collect();
+                        if outer.is_empty() {
+                            continue;
+                        }
+                        let e = solver.bool_var().expr();
+                        for v in outer {
+                            solver.add_expr(v.imp(e.clone()));
+                        }
+                        for (&t, s) in &sel[&(y, x)] {
+                            if inside(y, x, t) {
+                                solver.add_expr(s.imp(!e.clone()));
+                            }
+                        }
+                    }
+                }
+                if let (Ok(spec), true) = (std::env::var("SENDAI_PICKANY"), pick_room == Some(i)) {
+                    // experimental: "ty,tx|ty,tx;..." (with SENDAI_PICKROOM="y,x"): for every clause, some city of
+                    // the prefecture picks one of the listed translations (or its opposite) inside the prefecture
+                    for clause in spec.split(';').filter(|c| !c.trim().is_empty()) {
+                        let ts = parse_classes(clause);
+                        let mut some = vec![];
+                        for &(y, x) in room.iter() {
+                            for (&t, s) in &sel[&(y, x)] {
+                                if inside(y, x, t)
+                                    && (ts.contains(&t) || ts.contains(&(-t.0, -t.1)))
+                                {
+                                    some.push(s.clone());
+                                }
+                            }
+                        }
+                        eprintln!("info: pickany over {} picks", some.len());
+                        solver.add_expr(any(some));
+                    }
+                }
+                let mut used: std::collections::BTreeMap<(i32, i32), Vec<BoolExpr>> =
+                    std::collections::BTreeMap::new();
+                let mut used_at: std::collections::BTreeMap<(i32, i32), Vec<(i32, i32, BoolExpr)>> =
+                    std::collections::BTreeMap::new();
+                for &(y, x) in room.iter() {
+                    for (&t, s) in &sel[&(y, x)] {
+                        used.entry(t).or_default().push(s.clone());
+                        used_at
+                            .entry(t)
+                            .or_default()
+                            .push((y as i32, x as i32, s.clone()));
+                        for d in 0..4 {
+                            if let Some(a) = wall(y, x, d) {
+                                let ny = (y as i32 + DY[d]) as usize;
+                                let nx = (x as i32 + DX[d]) as usize;
+                                if room_of[ny][nx] != i {
+                                    continue;
+                                }
+                                match sel[&(ny, nx)].get(&t) {
+                                    Some(s2) => solver.add_expr((s.clone() & !a).imp(s2.clone())),
+                                    None => solver.add_expr(s.imp(a)),
+                                }
+                            }
+                        }
+                    }
+                }
+                let n_used = used.len();
+                let mut us = vec![];
+                for (_, list) in used {
+                    let u = solver.bool_var().expr();
+                    for s in list {
+                        solver.add_expr(s.imp(u.clone()));
+                    }
+                    us.push(u);
+                }
+                if std::env::var("SENDAI_INFO").is_ok() {
+                    eprintln!(
+                        "info: tcount room of {} cells, {} cities: {} translations",
+                        room.len(),
+                        k,
+                        n_used
+                    );
+                }
+                if us.len() > k as usize {
+                    solver.add_expr(count_true(us).le(k));
+                }
+                if has_opt("tline") {
+                    // "tline": a city with the twin t has at most one cell on each line {c + m t}, so the cells
+                    // of one line that pick t lie in different cities.  m[t] bounds them on every line, and the
+                    // m[t] add up to at most k: the cities are counted, not only the translations.
+                    let mut ms = vec![];
+                    for (&(ty, tx), list) in &used_at {
+                        let m = solver.int_var(0, k);
+                        let (ay, ax) = if ty < 0 || (ty == 0 && tx < 0) {
+                            (-ty, -tx)
+                        } else {
+                            (ty, tx)
+                        };
+                        let mut lines: std::collections::BTreeMap<(i32, i32), Vec<BoolExpr>> =
+                            std::collections::BTreeMap::new();
+                        for (y, x, s) in list {
+                            let rep = if ay != 0 {
+                                let q = y.div_euclid(ay);
+                                (y - q * ay, x - q * ax)
+                            } else {
+                                let q = x.div_euclid(ax);
+                                (*y, x - q * ax)
+                            };
+                            lines.entry(rep).or_default().push(s.clone());
+                        }
+                        for (_, l) in lines {
+                            solver.add_expr(count_true(l).le(m.expr()));
+                        }
+                        ms.push(m.expr());
+                    }
+                    solver.add_expr(sum(ms).le(k));
+                }
+            }
+        }
     }
 
     if has_opt("poly") {
@@ -1341,9 +1561,14 @@ pub fn solve_sendai_with_config(
             BUILD_START.with(|t| t.elapsed().as_secs_f64())
         );
     }
-    if let Ok(known) = std::env::var("SENDAI_EXCLUDE") {
+    for known in std::env::var("SENDAI_EXCLUDE")
+        .unwrap_or_default()
+        .split(';')
+        .filter(|s| !s.trim().is_empty())
+    {
         // experimental: "H V" of a known answer ('1' wall, '0' open, anything else ignored).  Forbid it: some
         // listed border must differ.  Then "no answer" means every answer agrees with the listed borders.
+        // Several patterns separated by ';' are all forbidden.
         let parts: Vec<Vec<Vec<char>>> = known
             .split_whitespace()
             .map(|p| p.split('/').map(|r| r.chars().collect()).collect())
