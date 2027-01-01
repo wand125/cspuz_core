@@ -1176,6 +1176,23 @@ pub fn solve_sendai_with_config(
             let tcount_int = std::env::var("SENDAI_TCOUNT_INT")
                 .ok()
                 .map(|v| parse_classes(&v));
+            // experimental: SENDAI_TCOUNT_PICKS="ty,tx|..." lists every translation (with its sign, inside or
+            // outside) that the cities of the prefecture of SENDAI_PICKROOM may pick.
+            let tcount_picks = std::env::var("SENDAI_TCOUNT_PICKS")
+                .ok()
+                .map(|v| parse_classes(&v));
+            // experimental: SENDAI_TCOUNT_MAX="ty,tx,n|..." lets at most n cities of that prefecture pick the
+            // translation (needs "tline")
+            let tcount_max: std::collections::BTreeMap<(i32, i32), i32> =
+                std::env::var("SENDAI_TCOUNT_MAX")
+                    .unwrap_or_default()
+                    .split('|')
+                    .filter(|t| t.contains(','))
+                    .map(|t| {
+                        let v: Vec<i32> = t.split(',').map(|s| s.trim().parse().unwrap()).collect();
+                        ((v[0], v[1]), v[2])
+                    })
+                    .collect();
             for (i, room) in rooms.iter().enumerate() {
                 let k = match clues[i] {
                     Some(c) if c >= 1 => c,
@@ -1191,6 +1208,11 @@ pub fn solve_sendai_with_config(
                 for &(y, x) in room.iter() {
                     let mut m = std::collections::BTreeMap::new();
                     for (&t, v) in &twin[y][x] {
+                        if let (Some(only), true) = (&tcount_picks, pick_room == Some(i)) {
+                            if !only.contains(&t) {
+                                continue;
+                            }
+                        }
                         if room_of[(y as i32 + t.0) as usize][(x as i32 + t.1) as usize] == i {
                             if tcount_ext {
                                 continue;
@@ -1305,7 +1327,11 @@ pub fn solve_sendai_with_config(
                     // m[t] add up to at most k: the cities are counted, not only the translations.
                     let mut ms = vec![];
                     for (&(ty, tx), list) in &used_at {
-                        let m = solver.int_var(0, k);
+                        let hi = match (pick_room == Some(i), tcount_max.get(&(ty, tx))) {
+                            (true, Some(&n)) => n.min(k),
+                            _ => k,
+                        };
+                        let m = solver.int_var(0, hi);
                         let (ay, ax) = if ty < 0 || (ty == 0 && tx < 0) {
                             (-ty, -tx)
                         } else {
