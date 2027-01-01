@@ -104,6 +104,93 @@ impl SendaiConfig {
     }
 }
 
+/// For each translation t and cell c: an upper bound of the size of a city containing c whose twin is the city
+/// moved by t (0 if there is no such city).  The city lies in A = {c in its room : c + t in one room Q}, is
+/// connected there, and has at most one cell on each line {c + m t}; and the part of A around c must touch
+/// its own copy moved by t.
+fn translation_line_cap(
+    h: usize,
+    w: usize,
+    room_of: &[Vec<usize>],
+    no_touch: bool,
+) -> std::collections::BTreeMap<(i32, i32), Vec<Vec<i32>>> {
+    let mut line_cap = std::collections::BTreeMap::new();
+    let hi = h as i32;
+    let wi = w as i32;
+    let inb = |y: i32, x: i32| 0 <= y && y < hi && 0 <= x && x < wi;
+    for ty in (1 - hi)..hi {
+        for tx in (1 - wi)..wi {
+            if (ty, tx) == (0, 0) {
+                continue;
+            }
+            let mut cap = vec![vec![0i32; w]; h];
+            let mut seen = vec![vec![false; w]; h];
+            for y in 0..h {
+                for x in 0..w {
+                    if seen[y][x] || !inb(y as i32 + ty, x as i32 + tx) {
+                        continue;
+                    }
+                    let r = room_of[y][x];
+                    let q = room_of[(y as i32 + ty) as usize][(x as i32 + tx) as usize];
+                    let mut comp = vec![(y, x)];
+                    seen[y][x] = true;
+                    let mut k = 0;
+                    while k < comp.len() {
+                        let (cy, cx) = comp[k];
+                        k += 1;
+                        for (dy, dx) in [(1i32, 0i32), (-1, 0), (0, 1), (0, -1)] {
+                            let (ny, nx) = (cy as i32 + dy, cx as i32 + dx);
+                            if !inb(ny, nx) || !inb(ny + ty, nx + tx) {
+                                continue;
+                            }
+                            let (nyu, nxu) = (ny as usize, nx as usize);
+                            if seen[nyu][nxu]
+                                || room_of[nyu][nxu] != r
+                                || room_of[(ny + ty) as usize][(nx + tx) as usize] != q
+                            {
+                                continue;
+                            }
+                            seen[nyu][nxu] = true;
+                            comp.push((nyu, nxu));
+                        }
+                    }
+                    let mut reps = std::collections::BTreeSet::new();
+                    for &(cy, cx) in &comp {
+                        let (mut ry, mut rx) = (cy as i32, cx as i32);
+                        while inb(ry - ty, rx - tx) {
+                            ry -= ty;
+                            rx -= tx;
+                        }
+                        reps.insert((ry, rx));
+                    }
+                    // S is in comp and S + t is in comp + t: they can touch only if comp and comp + t do
+                    let in_comp: std::collections::BTreeSet<(i32, i32)> = comp
+                        .iter()
+                        .map(|&(cy, cx)| (cy as i32, cx as i32))
+                        .collect();
+                    let touches = comp.iter().any(|&(cy, cx)| {
+                        [(1i32, 0i32), (-1, 0), (0, 1), (0, -1)]
+                            .iter()
+                            .any(|&(dy, dx)| {
+                                in_comp.contains(&(cy as i32 + dy - ty, cx as i32 + dx - tx))
+                            })
+                    });
+                    let value = if touches || no_touch {
+                        reps.len() as i32
+                    } else {
+                        0
+                    };
+                    for &(cy, cx) in &comp {
+                        cap[cy][cx] = value;
+                    }
+                }
+            }
+            line_cap.insert((ty, tx), cap);
+        }
+    }
+    line_cap
+}
+
 pub fn solve_sendai(
     borders: &graph::InnerGridEdges<Vec<Vec<bool>>>,
     clues: &[Option<i32>],
@@ -551,6 +638,11 @@ pub fn solve_sendai_with_config(
         }
     }
 
+    let city_cap = if has_opt("city") && has_opt("ctouch") {
+        Some(translation_line_cap(h, w, room_of, false))
+    } else {
+        None
+    };
     if has_opt("label") || has_opt("city") {
         // number the cities of a clued room 1..=clue in the order of their first cells
         for (room_id, room) in rooms.iter().enumerate() {
@@ -610,6 +702,12 @@ pub fn solve_sendai_with_config(
                             inb(y2, x2)
                                 && ty.abs() + tx.abs()
                                     <= max_size[room_of[y2 as usize][x2 as usize]]
+                                && city_cap.as_ref().is_none_or(|cap| {
+                                    // "ctouch": the same pruning as `tprune` of the cell model
+                                    let d = ty.abs() + tx.abs();
+                                    d <= cap[&(ty, tx)][y][x]
+                                        && d <= cap[&(-ty, -tx)][y2 as usize][x2 as usize]
+                                })
                         }) {
                             ts.push((ty, tx));
                         }
@@ -619,6 +717,15 @@ pub fn solve_sendai_with_config(
                     .ok()
                     .and_then(|v| v.parse().ok())
                     .unwrap_or(1_000_000);
+                if std::env::var("SENDAI_INFO").is_ok() {
+                    eprintln!(
+                        "info: room of {} cells, {} cities: {} translations, city model {}",
+                        n,
+                        clue,
+                        ts.len(),
+                        n * clue as usize * ts.len() <= cap
+                    );
+                }
                 if n * clue as usize * ts.len() <= cap {
                     let lab: Vec<Vec<BoolExpr>> = (0..n)
                         .map(|i| {
@@ -831,84 +938,11 @@ pub fn solve_sendai_with_config(
         let tprune = has_opt("tprune");
         // "share": "the city of c, moved by t, is a city" and "the city of c + t, moved by -t, is a city" are one variable
         let share = has_opt("share");
-        let mut line_cap: std::collections::BTreeMap<(i32, i32), Vec<Vec<i32>>> =
-            std::collections::BTreeMap::new();
-        if tprune {
-            let hi = h as i32;
-            let wi = w as i32;
-            let inb = |y: i32, x: i32| 0 <= y && y < hi && 0 <= x && x < wi;
-            for ty in (1 - hi)..hi {
-                for tx in (1 - wi)..wi {
-                    if (ty, tx) == (0, 0) {
-                        continue;
-                    }
-                    let mut cap = vec![vec![0i32; w]; h];
-                    let mut seen = vec![vec![false; w]; h];
-                    for y in 0..h {
-                        for x in 0..w {
-                            if seen[y][x] || !inb(y as i32 + ty, x as i32 + tx) {
-                                continue;
-                            }
-                            let r = room_of[y][x];
-                            let q = room_of[(y as i32 + ty) as usize][(x as i32 + tx) as usize];
-                            let mut comp = vec![(y, x)];
-                            seen[y][x] = true;
-                            let mut k = 0;
-                            while k < comp.len() {
-                                let (cy, cx) = comp[k];
-                                k += 1;
-                                for (dy, dx) in [(1i32, 0i32), (-1, 0), (0, 1), (0, -1)] {
-                                    let (ny, nx) = (cy as i32 + dy, cx as i32 + dx);
-                                    if !inb(ny, nx) || !inb(ny + ty, nx + tx) {
-                                        continue;
-                                    }
-                                    let (nyu, nxu) = (ny as usize, nx as usize);
-                                    if seen[nyu][nxu]
-                                        || room_of[nyu][nxu] != r
-                                        || room_of[(ny + ty) as usize][(nx + tx) as usize] != q
-                                    {
-                                        continue;
-                                    }
-                                    seen[nyu][nxu] = true;
-                                    comp.push((nyu, nxu));
-                                }
-                            }
-                            let mut reps = std::collections::BTreeSet::new();
-                            for &(cy, cx) in &comp {
-                                let (mut ry, mut rx) = (cy as i32, cx as i32);
-                                while inb(ry - ty, rx - tx) {
-                                    ry -= ty;
-                                    rx -= tx;
-                                }
-                                reps.insert((ry, rx));
-                            }
-                            // S is in comp and S + t is in comp + t: they can touch only if comp and comp + t do
-                            let in_comp: std::collections::BTreeSet<(i32, i32)> = comp
-                                .iter()
-                                .map(|&(cy, cx)| (cy as i32, cx as i32))
-                                .collect();
-                            let touches = comp.iter().any(|&(cy, cx)| {
-                                [(1i32, 0i32), (-1, 0), (0, 1), (0, -1)]
-                                    .iter()
-                                    .any(|&(dy, dx)| {
-                                        in_comp
-                                            .contains(&(cy as i32 + dy - ty, cx as i32 + dx - tx))
-                                    })
-                            });
-                            let value = if touches || has_opt("notouch") {
-                                reps.len() as i32
-                            } else {
-                                0
-                            };
-                            for &(cy, cx) in &comp {
-                                cap[cy][cx] = value;
-                            }
-                        }
-                    }
-                    line_cap.insert((ty, tx), cap);
-                }
-            }
-        }
+        let line_cap = if tprune {
+            translation_line_cap(h, w, room_of, has_opt("notouch"))
+        } else {
+            std::collections::BTreeMap::new()
+        };
         for y in 0..h {
             for x in 0..w {
                 for y2 in 0..h {
