@@ -6,17 +6,135 @@ use cspuz_rs::serializer::{
     problem_to_url_with_context_pzprxs, url_to_problem, Choice, Combinator, Context, Dict, HexInt,
     Optionalize, RoomsWithValues, Size, Spaces,
 };
-use cspuz_rs::solver::Solver;
+use cspuz_rs::solver::{any, count_true, BoolExpr, Solver, FALSE};
 
 use cspuz_core::custom_constraints::SimpleCustomConstraint;
+
+pub static STAT: [std::sync::atomic::AtomicU64; 10] = [
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+];
+fn stat(i: usize) {
+    STAT[i].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+thread_local! {
+    static BUILD_START: std::time::Instant = std::time::Instant::now();
+    /// The switches of the model being built on this thread (see [`SendaiModel`]).
+    static OPTIONS: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+}
+fn has_opt(name: &str) -> bool {
+    OPTIONS.with(|o| o.borrow().split(',').any(|s| s == name))
+}
+
+/// The model handed to the SAT solver.  Every model accepts exactly the same answers; they differ
+/// only in the redundant constraints, and so in speed.  No single model is the fastest on every
+/// board, so a caller with spare threads (or Web Workers) can start several and take the first result.
+///
+/// The switches (comma separated, also accepted from the environment variable `SENDAI_OPT`, which
+/// overrides the model, for experiments):
+///
+/// - `noverify`: do not re-check every explanation of the lazy constraints.
+/// - `forest`, `cut`: stronger explanations in the city-count constraint.
+/// - `witness`, `closed`, `lite`: the shape constraint.  `closed` requires a finished city to have an
+///   identical city touching it, `lite` skips the scan of unfinished cities (needs `closed`).
+/// - `euler`, `eulerhi`, `tj`, `tjx`: counting of branch points of the borders per prefecture.
+/// - `twin`: one variable per cell and translation, "this cell's city, moved by t, is a city too".
+///   `tprune` drops translations that cannot fit, `share` uses one variable for both ends.
+/// - `area`: upper bounds of the city sizes.
+/// - `city`, `size`, `pair`: for small prefectures with a number, cities as explicit numbered sets,
+///   with their sizes and partners.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum SendaiModel {
+    /// The model of upstream cspuz: two lazy constraints only.
+    Original,
+    /// Redundant constraints on cells and borders.  The fastest on most boards.
+    #[default]
+    Cell,
+    /// `Cell` plus explicit numbered cities in small prefectures.  Slower on most boards, but it
+    /// solves boards with a few large cities that `Cell` cannot.
+    City,
+}
+
+impl SendaiModel {
+    fn options(self) -> &'static str {
+        match self {
+            SendaiModel::Original => "",
+            SendaiModel::Cell => {
+                "noverify,forest,cut,witness,twin,closed,tj,tjx,lite,tprune,share,area"
+            }
+            SendaiModel::City => {
+                "noverify,euler,eulerhi,forest,cut,witness,twin,closed,tj,tjx,area,city,size,pair"
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SendaiConfig {
+    pub model: SendaiModel,
+    /// A random seed for the SAT solver, with random initial activities.  The time of the hard
+    /// boards depends on luck, so different seeds are worth running side by side.
+    pub seed: Option<f64>,
+}
+
+impl SendaiConfig {
+    /// The variants of a portfolio: even = the cell model, odd = the city model; from 2 on, with a
+    /// random seed.  Variant 0 is the default.
+    pub fn from_variant(variant: usize) -> SendaiConfig {
+        SendaiConfig {
+            model: if variant % 2 == 0 {
+                SendaiModel::Cell
+            } else {
+                SendaiModel::City
+            },
+            seed: if variant < 2 {
+                None
+            } else {
+                Some((variant / 2) as f64)
+            },
+        }
+    }
+}
 
 pub fn solve_sendai(
     borders: &graph::InnerGridEdges<Vec<Vec<bool>>>,
     clues: &[Option<i32>],
 ) -> Option<graph::BoolInnerGridEdgesIrrefutableFacts> {
-    let (h, w) = borders.base_shape();
+    solve_sendai_with_config(borders, clues, SendaiConfig::default())
+}
 
-    let mut solver = Solver::new();
+pub fn solve_sendai_with_config(
+    borders: &graph::InnerGridEdges<Vec<Vec<bool>>>,
+    clues: &[Option<i32>],
+    config: SendaiConfig,
+) -> Option<graph::BoolInnerGridEdgesIrrefutableFacts> {
+    let (h, w) = borders.base_shape();
+    BUILD_START.with(|_| ());
+    let options =
+        std::env::var("SENDAI_OPT").unwrap_or_else(|_| config.model.options().to_string());
+    OPTIONS.with(|o| *o.borrow_mut() = options);
+    let seed = std::env::var("SENDAI_SEED")
+        .ok()
+        .and_then(|v| v.parse::<f64>().ok())
+        .or(config.seed);
+
+    let mut solver = match seed {
+        Some(seed) => Solver::with_config(cspuz_rs::solver::Config {
+            use_log_encoding: false,
+            glucose_random_seed: Some(seed),
+            glucose_rnd_init_act: true,
+            ..cspuz_rs::solver::Config::default()
+        }),
+        None => Solver::new(),
+    };
     let is_border = graph::BoolInnerGridEdges::new(&mut solver, (h, w));
     solver.add_answer_key_bool(&is_border.horizontal);
     solver.add_answer_key_bool(&is_border.vertical);
@@ -42,30 +160,28 @@ pub fn solve_sendai(
     /*
     #[cfg(not(test))]
     {
-        let constraint = SendaiShapeConstraint {
-            board: BoardManager::new(h, w),
-        };
+        let constraint = SendaiShapeConstraint::new(h, w);
         solver.add_custom_constraint(Box::new(constraint), edges_flat);
     }
     */
 
     // #[cfg(test)]
     {
-        let constraint = SendaiShapeConstraint {
-            board: BoardManager::new(h, w),
-        };
-        let cloned_constraint = SendaiShapeConstraint {
-            board: BoardManager::new(h, w),
-        };
+        let constraint = SendaiShapeConstraint::new(h, w);
+        let cloned_constraint = SendaiShapeConstraint::new(h, w);
 
         // TODO: ReasonVerifier is enabled in production as well to catch bugs
-        solver.add_custom_constraint(
-            Box::new(crate::util::ReasonVerifier::new(
-                constraint,
-                cloned_constraint,
-            )),
-            edges_flat,
-        );
+        if has_opt("noverify") {
+            solver.add_custom_constraint(Box::new(constraint), edges_flat);
+        } else {
+            solver.add_custom_constraint(
+                Box::new(crate::util::ReasonVerifier::new(
+                    constraint,
+                    cloned_constraint,
+                )),
+                edges_flat,
+            );
+        }
     }
 
     let room_partition = graph::borders_to_room_partition(borders);
@@ -120,6 +236,875 @@ pub fn solve_sendai(
         }
     }
 
+    // ---- experimental redundant constraints (switched by SENDAI_OPT=vertex,count,twin) ----
+
+    // wall between cell (y, x) and its neighbor in direction d (0: up, 1: down, 2: left, 3: right).
+    // None means the outer frame, which is always a wall.
+    let wall = |y: usize, x: usize, d: usize| -> Option<BoolExpr> {
+        match d {
+            0 => (y > 0).then(|| is_border.horizontal.at((y - 1, x)).expr()),
+            1 => (y + 1 < h).then(|| is_border.horizontal.at((y, x)).expr()),
+            2 => (x > 0).then(|| is_border.vertical.at((y, x - 1)).expr()),
+            _ => (x + 1 < w).then(|| is_border.vertical.at((y, x)).expr()),
+        }
+    };
+    const DY: [i32; 4] = [-1, 1, 0, 0];
+    const DX: [i32; 4] = [0, 0, -1, 1];
+
+    if has_opt("vertex") {
+        // no dead end: an interior vertex never has exactly one wall
+        for y in 0..(h - 1) {
+            for x in 0..(w - 1) {
+                let e = [
+                    is_border.vertical.at((y, x)).expr(),
+                    is_border.vertical.at((y + 1, x)).expr(),
+                    is_border.horizontal.at((y, x)).expr(),
+                    is_border.horizontal.at((y, x + 1)).expr(),
+                ];
+                for i in 0..4 {
+                    let others = (0..4)
+                        .filter(|&j| j != i)
+                        .map(|j| e[j].clone())
+                        .collect::<Vec<_>>();
+                    solver.add_expr(e[i].imp(any(others)));
+                }
+            }
+        }
+    }
+
+    if has_opt("count") {
+        for (room_id, room) in rooms.iter().enumerate() {
+            if let Some(clue) = clues[room_id] {
+                if clue <= 0 {
+                    continue;
+                }
+                let mut inner = vec![];
+                for &(y, x) in room {
+                    if y + 1 < h && !borders.horizontal[y][x] {
+                        inner.push(is_border.horizontal.at((y, x)).expr());
+                    }
+                    if x + 1 < w && !borders.vertical[y][x] {
+                        inner.push(is_border.vertical.at((y, x)).expr());
+                    }
+                }
+                let n = room.len() as i32;
+                let n_inner = inner.len() as i32;
+                if clue == 1 {
+                    for e in &inner {
+                        solver.add_expr(!e.clone());
+                    }
+                } else if clue == n {
+                    for e in &inner {
+                        solver.add_expr(e.clone());
+                    }
+                } else {
+                    // k cities leave a spanning forest of (n - k) open edges
+                    solver.add_expr(count_true(inner.clone()).le(n_inner - (n - clue)));
+                    solver.add_expr(count_true(inner).ge(clue - 1));
+                }
+            }
+        }
+    }
+
+    if has_opt("euler") {
+        // #cities = #cells - #open edges + #open 2x2 squares + #holes, so
+        // #open edges - #open squares >= #cells - clue.
+        for (room_id, room) in rooms.iter().enumerate() {
+            if let Some(clue) = clues[room_id] {
+                if clue <= 0 {
+                    continue;
+                }
+                let mut terms = vec![];
+                let mut n_sq = 0;
+                for &(y, x) in room {
+                    if y + 1 < h && !borders.horizontal[y][x] {
+                        terms.push(!is_border.horizontal.at((y, x)).expr());
+                    }
+                    if x + 1 < w && !borders.vertical[y][x] {
+                        terms.push(!is_border.vertical.at((y, x)).expr());
+                    }
+                    if y + 1 < h
+                        && x + 1 < w
+                        && !borders.horizontal[y][x]
+                        && !borders.horizontal[y][x + 1]
+                        && !borders.vertical[y][x]
+                        && !borders.vertical[y + 1][x]
+                    {
+                        // negated "square is open": counts +1 when some edge is a wall
+                        terms.push(
+                            is_border.horizontal.at((y, x)).expr()
+                                | is_border.horizontal.at((y, x + 1)).expr()
+                                | is_border.vertical.at((y, x)).expr()
+                                | is_border.vertical.at((y + 1, x)).expr(),
+                        );
+                        n_sq += 1;
+                    }
+                }
+                if has_opt("eulerhi") {
+                    // Upper bound of #holes. Without enclosed foreign cells, every hole holds at
+                    // least two cities of this room (a city and its twin; the surrounding city is
+                    // too large to be the twin), and the outermost surrounding city is in no hole:
+                    // #holes <= floor((clue - 1) / 2). With enclosed foreign cells, a hole holds
+                    // a foreign group or at least one city of this room.
+                    let rid = room_partition.room_id[room[0].0][room[0].1];
+                    let mut seen = vec![vec![false; w]; h];
+                    let mut enclosed = 0;
+                    for sy in 0..h {
+                        for sx in 0..w {
+                            if seen[sy][sx] || room_partition.room_id[sy][sx] == rid {
+                                continue;
+                            }
+                            let mut touches_frame = false;
+                            let mut stack = vec![(sy, sx)];
+                            seen[sy][sx] = true;
+                            while let Some((cy, cx)) = stack.pop() {
+                                if cy == 0 || cx == 0 || cy == h - 1 || cx == w - 1 {
+                                    touches_frame = true;
+                                }
+                                for dy in -1i32..=1 {
+                                    for dx in -1i32..=1 {
+                                        let ny = cy as i32 + dy;
+                                        let nx = cx as i32 + dx;
+                                        if ny < 0 || nx < 0 || ny >= h as i32 || nx >= w as i32 {
+                                            continue;
+                                        }
+                                        let (ny, nx) = (ny as usize, nx as usize);
+                                        if !seen[ny][nx] && room_partition.room_id[ny][nx] != rid {
+                                            seen[ny][nx] = true;
+                                            stack.push((ny, nx));
+                                        }
+                                    }
+                                }
+                            }
+                            if !touches_frame {
+                                enclosed += 1;
+                            }
+                        }
+                    }
+                    let max_holes = if enclosed == 0 {
+                        (clue - 1) / 2
+                    } else {
+                        enclosed + clue - 1
+                    };
+                    solver.add_expr(
+                        count_true(terms.clone()).le(room.len() as i32 - clue + n_sq + max_holes),
+                    );
+                }
+                solver.add_expr(count_true(terms).ge(room.len() as i32 - clue + n_sq));
+            }
+        }
+    }
+
+    // upper bound of the size of a city, per room.
+    // simple: cells - (clue - 1).  With "area": a city of size s needs a twin of the same size, which lies
+    // in the same room (2s <= cells - (clue - 2), impossible if clue = 1) or in a room sharing an edge.
+    let room_of = &room_partition.room_id;
+    let mut max_size: Vec<i32> = rooms
+        .iter()
+        .enumerate()
+        .map(|(i, room)| match clues[i] {
+            Some(c) if c >= 1 => room.len() as i32 - (c - 1),
+            _ => room.len() as i32,
+        })
+        .collect();
+    let mut adj = vec![std::collections::BTreeSet::new(); rooms.len()];
+    for y in 0..h {
+        for x in 0..w {
+            if y + 1 < h && room_of[y][x] != room_of[y + 1][x] {
+                adj[room_of[y][x]].insert(room_of[y + 1][x]);
+                adj[room_of[y + 1][x]].insert(room_of[y][x]);
+            }
+            if x + 1 < w && room_of[y][x] != room_of[y][x + 1] {
+                adj[room_of[y][x]].insert(room_of[y][x + 1]);
+                adj[room_of[y][x + 1]].insert(room_of[y][x]);
+            }
+        }
+    }
+    if has_opt("area") {
+        let inside: Vec<i32> = rooms
+            .iter()
+            .enumerate()
+            .map(|(i, room)| match clues[i] {
+                Some(c) if c >= 2 => (room.len() as i32 - (c - 2)) / 2,
+                Some(c) if c == 1 => 0,
+                _ => room.len() as i32 / 2,
+            })
+            .collect();
+        loop {
+            let mut updated = false;
+            for i in 0..rooms.len() {
+                let outside = adj[i].iter().map(|&j| max_size[j]).max().unwrap_or(0);
+                let b = max_size[i].min(inside[i].max(outside));
+                if b < max_size[i] {
+                    max_size[i] = b;
+                    updated = true;
+                }
+            }
+            if !updated {
+                break;
+            }
+        }
+    }
+
+    if has_opt("tj") {
+        // Euler's formula on the lines of a room (its boundary included):
+        //   cities - 1 = islands - merges + (T-junctions) / 2 + (crossings),
+        // where a junction on the boundary counts each attached inner line as 1/2, "islands" are the groups of
+        // lines not connected to the boundary and "merges" (<= boundary components - 1) are the boundary
+        // components joined by lines.  Hence  sum(gain) <= 2 (clue - 1 + boundary components - 1).
+        let hi = h as i32;
+        let wi = w as i32;
+        for (room_id, _room) in rooms.iter().enumerate() {
+            let clue = match clues[room_id] {
+                Some(c) if c >= 1 => c,
+                _ => continue,
+            };
+            let in_room = |y: i32, x: i32| {
+                0 <= y && y < hi && 0 <= x && x < wi && room_of[y as usize][x as usize] == room_id
+            };
+            let mut terms: Vec<BoolExpr> = vec![];
+            let mut bterms: Vec<BoolExpr> = vec![];
+            let mut uf = UnionFind::new((h + 1) * (w + 1));
+            let mut on_boundary = vec![false; (h + 1) * (w + 1)];
+            for vy in 0..=hi {
+                for vx in 0..=wi {
+                    // cells around the vertex: NW, NE, SW, SE
+                    let c = [
+                        in_room(vy - 1, vx - 1),
+                        in_room(vy - 1, vx),
+                        in_room(vy, vx - 1),
+                        in_room(vy, vx),
+                    ];
+                    if !c.iter().any(|&v| v) {
+                        continue;
+                    }
+                    let vid = (vy as usize) * (w + 1) + vx as usize;
+                    // (cell a, cell b, other end of the edge)
+                    let edges = [
+                        (0, 1, (vy - 1, vx)),
+                        (2, 3, (vy + 1, vx)),
+                        (0, 2, (vy, vx - 1)),
+                        (1, 3, (vy, vx + 1)),
+                    ];
+                    let mut inner = vec![];
+                    let mut deg0 = 0;
+                    for (k, &(a, b, (oy, ox))) in edges.iter().enumerate() {
+                        if c[a] != c[b] {
+                            deg0 += 1;
+                            on_boundary[vid] = true;
+                            let oid = (oy as usize) * (w + 1) + ox as usize;
+                            uf.unite(vid, oid);
+                        } else if c[a] && c[b] {
+                            let (y, x) = (vy as usize, vx as usize);
+                            inner.push(match k {
+                                0 => is_border.vertical.at((y - 1, x - 1)).expr(),
+                                1 => is_border.vertical.at((y, x - 1)).expr(),
+                                2 => is_border.horizontal.at((y - 1, x - 1)).expr(),
+                                _ => is_border.horizontal.at((y - 1, x)).expr(),
+                            });
+                        }
+                    }
+                    if deg0 == 0 {
+                        // inner vertex: 3 lines = one T-junction (gain 1), 4 lines = a crossing (gain 2)
+                        let g1 = solver.bool_var().expr();
+                        let g2 = solver.bool_var().expr();
+                        solver.add_expr(g1.iff(count_true(inner.clone()).ge(3)));
+                        solver.add_expr(g2.iff(count_true(inner.clone()).ge(4)));
+                        terms.push(g1);
+                        terms.push(g2);
+                    } else {
+                        bterms.extend(inner.clone());
+                        terms.extend(inner);
+                    }
+                }
+            }
+            let mut roots = std::collections::BTreeSet::new();
+            for v in 0..((h + 1) * (w + 1)) {
+                if on_boundary[v] {
+                    roots.insert(uf.find(v));
+                }
+            }
+            let comps = roots.len() as i32;
+            solver.add_expr(count_true(terms.clone()).le(2 * (clue - 1 + comps - 1)));
+            if comps == 1 && rooms.len() == 1 && has_opt("tjx") {
+                // the whole board is one room.  A city S around an island has a twin S + t in this room,
+                // which also surrounds an island; each island holds at least two cities.  So islands need
+                // clue >= 6, and with clue <= 7 the lines connected to the frame make exactly two faces
+                // (S and S + t; a third one would need a twin of the shape of S), i.e. at most two lines
+                // leave the frame.
+                if clue <= 5 {
+                    solver.add_expr(count_true(terms).ge(2 * (clue - 1)));
+                } else if clue <= 7 {
+                    solver.add_expr(count_true(terms.clone()).ge(2 * (clue - 1) - 4));
+                    solver.add_expr(
+                        count_true(terms)
+                            .le(2 * (clue - 1) - 1)
+                            .imp(count_true(bterms).le(2)),
+                    );
+                } else {
+                    solver.add_expr(count_true(terms).ge(2 * (clue - 1) - 2 * ((clue - 2) / 2)));
+                }
+            } else if comps == 1 && !has_opt("tjlo") {
+                // an island of lines holds at least two cities (a single enclosed city has no twin)
+                solver.add_expr(count_true(terms).ge(2 * (clue - 1) - 2 * ((clue - 1) / 2)));
+            }
+        }
+    }
+
+    if has_opt("label") || has_opt("city") {
+        // number the cities of a clued room 1..=clue in the order of their first cells
+        for (room_id, room) in rooms.iter().enumerate() {
+            let clue = match clues[room_id] {
+                Some(c) if c >= 2 && (c as usize) < room.len() => c,
+                _ => continue,
+            };
+            let n = room.len();
+            let labels = (0..n)
+                .map(|i| solver.int_var(1, clue.min(i as i32 + 1)))
+                .collect::<Vec<_>>();
+            let mut prev_max = labels[0].expr();
+            for i in 1..n {
+                solver.add_expr(labels[i].le(prev_max.clone() + 1));
+                let m = solver.int_var(1, clue.min(i as i32 + 1));
+                solver.add_expr(m.ge(labels[i].expr()));
+                solver.add_expr(m.ge(prev_max.clone()));
+                solver.add_expr(m.eq(labels[i].expr()) | m.eq(prev_max.clone()));
+                prev_max = m.expr();
+            }
+            solver.add_expr(prev_max.eq(clue));
+
+            let mut g = graph::Graph::new(n);
+            for &(y, x) in room {
+                let a = &labels[idx_in_room[y][x]];
+                if y + 1 < h && !borders.horizontal[y][x] {
+                    let b = &labels[idx_in_room[y + 1][x]];
+                    solver.add_expr(is_border.horizontal.at((y, x)).iff(a.ne(b.expr())));
+                    g.add_edge(idx_in_room[y][x], idx_in_room[y + 1][x]);
+                }
+                if x + 1 < w && !borders.vertical[y][x] {
+                    let b = &labels[idx_in_room[y][x + 1]];
+                    solver.add_expr(is_border.vertical.at((y, x)).iff(a.ne(b.expr())));
+                    g.add_edge(idx_in_room[y][x], idx_in_room[y][x + 1]);
+                }
+            }
+            for j in 1..=clue {
+                let active = labels.iter().map(|l| l.eq(j)).collect::<Vec<_>>();
+                graph::active_vertices_connected(&mut solver, active, &g);
+            }
+
+            if has_opt("city") {
+                // city j of this room has a translation t such that (city j) + t is also a city.
+                // Astra's rule: a connected S disjoint from S + t is disjoint from S + m t for every m != 0.
+                let ms = max_size[room_id];
+                let hi = h as i32;
+                let wi = w as i32;
+                let inb = |y: i32, x: i32| 0 <= y && y < hi && 0 <= x && x < wi;
+                let mut ts = vec![];
+                for ty in (1 - hi)..hi {
+                    for tx in (1 - wi)..wi {
+                        if (ty, tx) == (0, 0) || ty.abs() + tx.abs() > ms {
+                            continue;
+                        }
+                        if room.iter().any(|&(y, x)| {
+                            let (y2, x2) = (y as i32 + ty, x as i32 + tx);
+                            inb(y2, x2)
+                                && ty.abs() + tx.abs()
+                                    <= max_size[room_of[y2 as usize][x2 as usize]]
+                        }) {
+                            ts.push((ty, tx));
+                        }
+                    }
+                }
+                let cap: usize = std::env::var("SENDAI_CITY_CAP")
+                    .ok()
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(1_000_000);
+                if n * clue as usize * ts.len() <= cap {
+                    let lab: Vec<Vec<BoolExpr>> = (0..n)
+                        .map(|i| {
+                            (1..=clue.min(i as i32 + 1))
+                                .map(|j| {
+                                    let b = solver.bool_var().expr();
+                                    solver.add_expr(b.iff(labels[i].eq(j)));
+                                    b
+                                })
+                                .collect()
+                        })
+                        .collect();
+                    let use_size = has_opt("size");
+                    let mut sz = vec![];
+                    if use_size {
+                        // sz[j]: number of cells of city j.  A city needs a twin of the same size:
+                        // another city of this room, or a city of a room sharing an edge.
+                        let outside = adj[room_id].iter().map(|&q| max_size[q]).max().unwrap_or(0);
+                        for j in 0..(clue as usize) {
+                            let v = solver.int_var(1, ms);
+                            let members = (0..n)
+                                .filter(|&i| j < lab[i].len())
+                                .map(|i| lab[i][j].clone())
+                                .collect::<Vec<_>>();
+                            solver.add_expr(v.eq(count_true(members)));
+                            sz.push(v);
+                        }
+                        for j in 0..(clue as usize) {
+                            let mut alt = vec![sz[j].le(outside)];
+                            for j2 in 0..(clue as usize) {
+                                if j2 != j {
+                                    alt.push(sz[j].eq(sz[j2].expr()));
+                                }
+                            }
+                            solver.add_expr(any(alt));
+                        }
+                    }
+                    let mut xs_all: Vec<Vec<BoolExpr>> = vec![];
+                    for j in 0..(clue as usize) {
+                        let xs = ts
+                            .iter()
+                            .map(|_| solver.bool_var().expr())
+                            .collect::<Vec<_>>();
+                        solver.add_expr(any(xs.clone()));
+                        xs_all.push(xs.clone());
+                        if use_size {
+                            for (ti, &(ty, tx)) in ts.iter().enumerate() {
+                                // cells that may belong to a city with twin t, and the number of lines {c + m t} they meet
+                                let mut reps = std::collections::BTreeSet::new();
+                                for &(y, x) in room {
+                                    let (y2, x2) = (y as i32 + ty, x as i32 + tx);
+                                    if !inb(y2, x2)
+                                        || ty.abs() + tx.abs()
+                                            > max_size[room_of[y2 as usize][x2 as usize]]
+                                    {
+                                        continue;
+                                    }
+                                    let (mut ry, mut rx) = (y as i32, x as i32);
+                                    while inb(ry - ty, rx - tx) {
+                                        ry -= ty;
+                                        rx -= tx;
+                                    }
+                                    reps.insert((ry, rx));
+                                }
+                                let lines = reps.len() as i32;
+                                let dist = ty.abs() + tx.abs();
+                                if dist > lines {
+                                    solver.add_expr(!xs[ti].clone());
+                                } else {
+                                    solver.add_expr(xs[ti].imp(sz[j].ge(dist) & sz[j].le(lines)));
+                                }
+                            }
+                        }
+                        for (ti, &(ty, tx)) in ts.iter().enumerate() {
+                            for (i, &(y, x)) in room.iter().enumerate() {
+                                if j >= lab[i].len() {
+                                    continue;
+                                }
+                                let both = lab[i][j].clone() & xs[ti].clone();
+                                let (y2, x2) = (y as i32 + ty, x as i32 + tx);
+                                if !inb(y2, x2)
+                                    || ty.abs() + tx.abs()
+                                        > max_size[room_of[y2 as usize][x2 as usize]]
+                                {
+                                    solver.add_expr(!both);
+                                    continue;
+                                }
+                                let (y2, x2) = (y2 as usize, x2 as usize);
+                                for d in 0..4 {
+                                    match (wall(y, x, d), wall(y2, x2, d)) {
+                                        (None, None) => (),
+                                        (None, Some(b)) => solver.add_expr(both.imp(b)),
+                                        (Some(a), None) => solver.add_expr(both.imp(a)),
+                                        (Some(a), Some(b)) => solver.add_expr(both.imp(a.iff(b))),
+                                    }
+                                }
+                                if !has_opt("noorbit") {
+                                    let mut m = 1;
+                                    loop {
+                                        let (y3, x3) = (y as i32 + ty * m, x as i32 + tx * m);
+                                        if !inb(y3, x3) {
+                                            break;
+                                        }
+                                        let (y3, x3) = (y3 as usize, x3 as usize);
+                                        if room_of[y3][x3] == room_id {
+                                            let i3 = idx_in_room[y3][x3];
+                                            if j < lab[i3].len() {
+                                                solver
+                                                    .add_expr(!(both.clone() & lab[i3][j].clone()));
+                                            }
+                                        }
+                                        m += 1;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    let kk = clue as usize;
+                    if has_opt("pair") && n * kk * kk * ts.len() <= cap * 5 {
+                        // name the twin: pr = "city j + t is city j2" (both in this room), or the twin is outside
+                        let mut in_room_idx = std::collections::BTreeMap::new();
+                        for (i, &(y, x)) in room.iter().enumerate() {
+                            in_room_idx.insert((y as i32, x as i32), i);
+                        }
+                        let mut touch = vec![vec![None; kk]; kk];
+                        for j in 0..kk {
+                            for j2 in 0..kk {
+                                if j == j2 {
+                                    continue;
+                                }
+                                let mut alts = vec![];
+                                for (i, &(y, x)) in room.iter().enumerate() {
+                                    for (dy, dx) in [(1, 0), (0, 1), (-1, 0), (0, -1)] {
+                                        if let Some(&i2) =
+                                            in_room_idx.get(&(y as i32 + dy, x as i32 + dx))
+                                        {
+                                            if j < lab[i].len() && j2 < lab[i2].len() {
+                                                alts.push(lab[i][j].clone() & lab[i2][j2].clone());
+                                            }
+                                        }
+                                    }
+                                }
+                                let a = solver.bool_var().expr();
+                                solver.add_expr(a.imp(any(alts)));
+                                touch[j][j2] = Some(a);
+                            }
+                        }
+                        let has_outside = !adj[room_id].is_empty();
+                        for j in 0..kk {
+                            for (ti, &(ty, tx)) in ts.iter().enumerate() {
+                                let mut alts = vec![];
+                                for j2 in 0..kk {
+                                    if j2 == j {
+                                        continue;
+                                    }
+                                    let pr = solver.bool_var().expr();
+                                    solver.add_expr(pr.imp(touch[j][j2].clone().unwrap()));
+                                    for (i, &(y, x)) in room.iter().enumerate() {
+                                        if j < lab[i].len() {
+                                            match in_room_idx.get(&(y as i32 + ty, x as i32 + tx)) {
+                                                Some(&i2) if j2 < lab[i2].len() => solver.add_expr(
+                                                    (pr.clone() & lab[i][j].clone())
+                                                        .imp(lab[i2][j2].clone()),
+                                                ),
+                                                _ => solver
+                                                    .add_expr(!(pr.clone() & lab[i][j].clone())),
+                                            }
+                                        }
+                                        if j2 < lab[i].len() {
+                                            match in_room_idx.get(&(y as i32 - ty, x as i32 - tx)) {
+                                                Some(&i0) if j < lab[i0].len() => solver.add_expr(
+                                                    (pr.clone() & lab[i][j2].clone())
+                                                        .imp(lab[i0][j].clone()),
+                                                ),
+                                                _ => solver
+                                                    .add_expr(!(pr.clone() & lab[i][j2].clone())),
+                                            }
+                                        }
+                                    }
+                                    alts.push(pr);
+                                }
+                                if has_outside {
+                                    let o = solver.bool_var().expr();
+                                    for (i, &(y, x)) in room.iter().enumerate() {
+                                        if j < lab[i].len()
+                                            && in_room_idx
+                                                .contains_key(&(y as i32 + ty, x as i32 + tx))
+                                        {
+                                            solver.add_expr(!(o.clone() & lab[i][j].clone()));
+                                        }
+                                    }
+                                    alts.push(o);
+                                }
+                                solver.add_expr(xs_all[j][ti].imp(any(alts)));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if has_opt("twin") {
+        // twin[(y, x)][t] : the city containing (y, x), translated by t, is also a city
+        // (and |t|_1 <= size of the city, which holds for an adjacent twin).
+        let mut twin: Vec<Vec<std::collections::BTreeMap<(i32, i32), BoolExpr>>> =
+            vec![vec![std::collections::BTreeMap::new(); w]; h];
+        // "tprune": a city S with twin t lies in A = {c in its room : c + t in one room Q}, is connected there,
+        // and has at most one cell on each line {c + m t}.  So |t|_1 <= |S| <= (lines met by the part of A around c).
+        let tprune = has_opt("tprune");
+        // "share": "the city of c, moved by t, is a city" and "the city of c + t, moved by -t, is a city" are one variable
+        let share = has_opt("share");
+        let mut line_cap: std::collections::BTreeMap<(i32, i32), Vec<Vec<i32>>> =
+            std::collections::BTreeMap::new();
+        if tprune {
+            let hi = h as i32;
+            let wi = w as i32;
+            let inb = |y: i32, x: i32| 0 <= y && y < hi && 0 <= x && x < wi;
+            for ty in (1 - hi)..hi {
+                for tx in (1 - wi)..wi {
+                    if (ty, tx) == (0, 0) {
+                        continue;
+                    }
+                    let mut cap = vec![vec![0i32; w]; h];
+                    let mut seen = vec![vec![false; w]; h];
+                    for y in 0..h {
+                        for x in 0..w {
+                            if seen[y][x] || !inb(y as i32 + ty, x as i32 + tx) {
+                                continue;
+                            }
+                            let r = room_of[y][x];
+                            let q = room_of[(y as i32 + ty) as usize][(x as i32 + tx) as usize];
+                            let mut comp = vec![(y, x)];
+                            seen[y][x] = true;
+                            let mut k = 0;
+                            while k < comp.len() {
+                                let (cy, cx) = comp[k];
+                                k += 1;
+                                for (dy, dx) in [(1i32, 0i32), (-1, 0), (0, 1), (0, -1)] {
+                                    let (ny, nx) = (cy as i32 + dy, cx as i32 + dx);
+                                    if !inb(ny, nx) || !inb(ny + ty, nx + tx) {
+                                        continue;
+                                    }
+                                    let (nyu, nxu) = (ny as usize, nx as usize);
+                                    if seen[nyu][nxu]
+                                        || room_of[nyu][nxu] != r
+                                        || room_of[(ny + ty) as usize][(nx + tx) as usize] != q
+                                    {
+                                        continue;
+                                    }
+                                    seen[nyu][nxu] = true;
+                                    comp.push((nyu, nxu));
+                                }
+                            }
+                            let mut reps = std::collections::BTreeSet::new();
+                            for &(cy, cx) in &comp {
+                                let (mut ry, mut rx) = (cy as i32, cx as i32);
+                                while inb(ry - ty, rx - tx) {
+                                    ry -= ty;
+                                    rx -= tx;
+                                }
+                                reps.insert((ry, rx));
+                            }
+                            // S is in comp and S + t is in comp + t: they can touch only if comp and comp + t do
+                            let in_comp: std::collections::BTreeSet<(i32, i32)> = comp
+                                .iter()
+                                .map(|&(cy, cx)| (cy as i32, cx as i32))
+                                .collect();
+                            let touches = comp.iter().any(|&(cy, cx)| {
+                                [(1i32, 0i32), (-1, 0), (0, 1), (0, -1)]
+                                    .iter()
+                                    .any(|&(dy, dx)| {
+                                        in_comp
+                                            .contains(&(cy as i32 + dy - ty, cx as i32 + dx - tx))
+                                    })
+                            });
+                            let value = if touches || has_opt("notouch") {
+                                reps.len() as i32
+                            } else {
+                                0
+                            };
+                            for &(cy, cx) in &comp {
+                                cap[cy][cx] = value;
+                            }
+                        }
+                    }
+                    line_cap.insert((ty, tx), cap);
+                }
+            }
+        }
+        for y in 0..h {
+            for x in 0..w {
+                for y2 in 0..h {
+                    for x2 in 0..w {
+                        if (y, x) == (y2, x2) {
+                            continue;
+                        }
+                        let ty = y2 as i32 - y as i32;
+                        let tx = x2 as i32 - x as i32;
+                        let lim = max_size[room_of[y][x]].min(max_size[room_of[y2][x2]]);
+                        if ty.abs() + tx.abs() > lim {
+                            continue;
+                        }
+                        if tprune
+                            && (ty.abs() + tx.abs() > line_cap[&(ty, tx)][y][x]
+                                || ty.abs() + tx.abs() > line_cap[&(-ty, -tx)][y2][x2])
+                        {
+                            continue;
+                        }
+                        let v = match twin[y2][x2].get(&(-ty, -tx)) {
+                            Some(v2) if share => v2.clone(),
+                            _ => solver.bool_var().expr(),
+                        };
+                        twin[y][x].insert((ty, tx), v);
+                    }
+                }
+                if twin[y][x].is_empty() {
+                    solver.add_expr(FALSE);
+                } else {
+                    solver.add_expr(any(twin[y][x].values().cloned().collect::<Vec<_>>()));
+                }
+            }
+        }
+        if std::env::var("SENDAI_INFO").is_ok() {
+            let n: usize = twin.iter().flatten().map(|m| m.len()).sum();
+            eprintln!("info: twin vars {} ({} per cell)", n, n / (h * w));
+        }
+        for y in 0..h {
+            for x in 0..w {
+                for (&(ty, tx), v) in &twin[y][x] {
+                    let y2 = (y as i32 + ty) as usize;
+                    let x2 = (x as i32 + tx) as usize;
+                    if share && (y2, x2) < (y, x) {
+                        // the same variable: the clauses were added from the other side
+                        continue;
+                    }
+                    for d in 0..4 {
+                        let w1 = wall(y, x, d);
+                        let w2 = wall(y2, x2, d);
+                        match (&w1, &w2) {
+                            (None, None) => (),
+                            (None, Some(b)) => solver.add_expr(v.imp(b.clone())),
+                            (Some(a), None) => solver.add_expr(v.imp(a.clone())),
+                            (Some(a), Some(b)) => solver.add_expr(v.imp(a.iff(b.clone()))),
+                        }
+                        if let Some(a) = &w1 {
+                            let ny = (y as i32 + DY[d]) as usize;
+                            let nx = (x as i32 + DX[d]) as usize;
+                            match twin[ny][nx].get(&(ty, tx)) {
+                                Some(v2) => {
+                                    solver.add_expr((v.clone() & !a.clone()).imp(v2.clone()))
+                                }
+                                None => solver.add_expr(v.imp(a.clone())),
+                            }
+                            if (DY[d], DX[d]) == (ty, tx) {
+                                // the twin starts at the neighbor: they are different cities
+                                solver.add_expr(v.imp(a.clone()));
+                            }
+                        }
+                    }
+                    if let Some(v2) = twin[y2][x2].get(&(-ty, -tx)) {
+                        solver.add_expr(v.imp(v2.clone()));
+                    }
+                }
+            }
+        }
+    }
+
+    if has_opt("sym") {
+        // experimental: keep only the answers invariant under every symmetry of the problem.
+        // A unique answer is invariant, so this finds it, but it does NOT prove uniqueness.
+        let mut rid = vec![vec![0usize; w]; h];
+        for (i, room) in rooms.iter().enumerate() {
+            for &(y, x) in room {
+                rid[y][x] = i;
+            }
+        }
+        let edge = |a: (usize, usize), b: (usize, usize)| -> BoolExpr {
+            if a.0 == b.0 {
+                is_border.vertical.at((a.0, a.1.min(b.1))).expr()
+            } else {
+                is_border.horizontal.at((a.0.min(b.0), a.1)).expr()
+            }
+        };
+        let mut used = 0;
+        for s in 1..8usize {
+            if s >= 4 && h != w {
+                continue;
+            }
+            let map = |(y, x): (usize, usize)| -> (usize, usize) {
+                let (y, x) = if s >= 4 { (x, y) } else { (y, x) };
+                let y = if s & 1 != 0 { h - 1 - y } else { y };
+                let x = if s & 2 != 0 { w - 1 - x } else { x };
+                (y, x)
+            };
+            let mut ok = true;
+            for (i, room) in rooms.iter().enumerate() {
+                let (y0, x0) = map(room[0]);
+                let j = rid[y0][x0];
+                if rooms[j].len() != room.len() || clues[i] != clues[j] {
+                    ok = false;
+                    break;
+                }
+                for &c in room {
+                    let (y1, x1) = map(c);
+                    if rid[y1][x1] != j {
+                        ok = false;
+                        break;
+                    }
+                }
+                if !ok {
+                    break;
+                }
+            }
+            let given = |a: (usize, usize), b: (usize, usize)| -> bool {
+                if a.0 == b.0 {
+                    borders.vertical[a.0][a.1.min(b.1)]
+                } else {
+                    borders.horizontal[a.0.min(b.0)][a.1]
+                }
+            };
+            for y in 0..h {
+                for x in 0..w {
+                    if y + 1 < h && given((y, x), (y + 1, x)) != given(map((y, x)), map((y + 1, x)))
+                    {
+                        ok = false;
+                    }
+                    if x + 1 < w && given((y, x), (y, x + 1)) != given(map((y, x)), map((y, x + 1)))
+                    {
+                        ok = false;
+                    }
+                }
+            }
+            if !ok {
+                continue;
+            }
+            used += 1;
+            for y in 0..h {
+                for x in 0..w {
+                    if y + 1 < h {
+                        solver.add_expr(
+                            edge((y, x), (y + 1, x)).iff(edge(map((y, x)), map((y + 1, x)))),
+                        );
+                    }
+                    if x + 1 < w {
+                        solver.add_expr(
+                            edge((y, x), (y, x + 1)).iff(edge(map((y, x)), map((y, x + 1)))),
+                        );
+                    }
+                }
+            }
+        }
+        eprintln!("sym: {used} symmetries");
+    }
+
+    if std::env::var("SENDAI_INFO").is_ok() {
+        eprintln!(
+            "info: model built at {:.1}s",
+            BUILD_START.with(|t| t.elapsed().as_secs_f64())
+        );
+    }
+    if let Ok(known) = std::env::var("SENDAI_EXCLUDE") {
+        // experimental: "H V" of a known answer.  Forbid it; then "no answer" means the known answer is unique.
+        let parts: Vec<Vec<Vec<bool>>> = known
+            .split_whitespace()
+            .map(|p| {
+                p.split('/')
+                    .map(|r| r.chars().map(|c| c == '1').collect())
+                    .collect()
+            })
+            .collect();
+        let mut differs = vec![];
+        for y in 0..h {
+            for x in 0..w {
+                if y + 1 < h {
+                    let e = is_border.horizontal.at((y, x)).expr();
+                    differs.push(if parts[0][y][x] { !e } else { e });
+                }
+                if x + 1 < w {
+                    let e = is_border.vertical.at((y, x)).expr();
+                    differs.push(if parts[1][y][x] { !e } else { e });
+                }
+            }
+        }
+        solver.add_expr(any(differs));
+    }
     solver.irrefutable_facts().map(|f| f.get(&is_border))
 }
 
@@ -488,6 +1473,24 @@ impl BoardManager {
 
 struct SendaiShapeConstraint {
     board: BoardManager,
+    witness: Vec<(i32, i32)>,
+    use_closed: bool,
+    use_lite: bool,
+}
+
+impl SendaiShapeConstraint {
+    fn new(h: usize, w: usize) -> SendaiShapeConstraint {
+        SendaiShapeConstraint {
+            board: BoardManager::new(h, w),
+            witness: if has_opt("witness") {
+                vec![(-1, -1); h * w]
+            } else {
+                vec![]
+            },
+            use_closed: has_opt("closed"),
+            use_lite: has_opt("lite"),
+        }
+    }
 }
 
 impl SimpleCustomConstraint for SendaiShapeConstraint {
@@ -511,6 +1514,22 @@ impl SimpleCustomConstraint for SendaiShapeConstraint {
     }
 
     fn find_inconsistency(&mut self) -> Option<Vec<(usize, bool)>> {
+        stat(0);
+        let t0 = std::time::Instant::now();
+        let ret = self.find_inconsistency_impl();
+        STAT[8].fetch_add(
+            t0.elapsed().as_nanos() as u64,
+            std::sync::atomic::Ordering::Relaxed,
+        );
+        if ret.is_some() {
+            stat(1);
+        }
+        ret
+    }
+}
+
+impl SendaiShapeConstraint {
+    fn find_inconsistency_impl(&mut self) -> Option<Vec<(usize, bool)>> {
         let height = self.board.height;
         let width = self.board.width;
         let info = self.board.compute_board_info();
@@ -539,7 +1558,7 @@ impl SimpleCustomConstraint for SendaiShapeConstraint {
 
         // For each unit, we must find the same shape in adjacent potential units (or the same potential unit)
         let mut adjacent_potential_units_flat = vec![];
-        for y in 0..height {
+        for y in 0..(if self.use_lite { 0 } else { height }) {
             for x in 0..width {
                 if y < height - 1 && self.board.vertical_borders[(y, x)] == Border::Wall {
                     let i = info.potential_units.group_id[(y, x)];
@@ -591,11 +1610,129 @@ impl SimpleCustomConstraint for SendaiShapeConstraint {
                 }
             }
 
+            if self.use_closed {
+                // a closed unit is a complete city: its twin must be an adjacent translate of it.
+                let hi = height as i32;
+                let wi = width as i32;
+                let in_unit = |y: i32, x: i32| {
+                    0 <= y
+                        && y < hi
+                        && 0 <= x
+                        && x < wi
+                        && info.units.group_id[(y as usize, x as usize)] == i
+                };
+                let mut same = 0;
+                let mut outer = vec![];
+                for &(y, x) in &cells {
+                    for (dy, dx) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
+                        if in_unit(y + dy, x + dx) {
+                            same += 1;
+                        } else if 0 <= y + dy && y + dy < hi && 0 <= x + dx && x + dx < wi {
+                            outer.push((y + dy, x + dx));
+                        }
+                    }
+                }
+                if same + disconnections.len() == 4 * cells.len() {
+                    stat(6);
+                    // returns None if the unit translated by (ty, tx) is consistent, or the edge that refutes it
+                    // (Some(None): out of the board or overlapping, no edge needed)
+                    let test = |ty: i32, tx: i32| -> Option<Option<(usize, bool)>> {
+                        for &(cy, cx) in &cells {
+                            let (y2, x2) = (cy + ty, cx + tx);
+                            if y2 < 0 || y2 >= hi || x2 < 0 || x2 >= wi || in_unit(y2, x2) {
+                                return Some(None);
+                            }
+                        }
+                        for (list, bad) in [
+                            (&connections, Border::Wall),
+                            (&disconnections, Border::Connected),
+                        ] {
+                            for &(dy, dx) in list.iter() {
+                                let (y2, x2) = (dy + ty * 2, dx + tx * 2);
+                                if y2 < 0 || y2 >= hi * 2 - 1 || x2 < 0 || x2 >= wi * 2 - 1 {
+                                    continue;
+                                }
+                                let (yy, xx) = ((y2 / 2) as usize, (x2 / 2) as usize);
+                                if y2 % 2 == 1 {
+                                    if self.board.vertical_borders[(yy, xx)] == bad {
+                                        return Some(Some((
+                                            self.board.vertical_idx(yy, xx),
+                                            bad == Border::Wall,
+                                        )));
+                                    }
+                                } else if self.board.horizontal_borders[(yy, xx)] == bad {
+                                    return Some(Some((
+                                        self.board.horizontal_idx(yy, xx),
+                                        bad == Border::Wall,
+                                    )));
+                                }
+                            }
+                        }
+                        None
+                    };
+                    let key = cells[0].0 as usize * width + cells[0].1 as usize;
+                    let mut found = false;
+                    if !self.witness.is_empty() && self.witness[key] != (-1, -1) {
+                        let (ty, tx) = (
+                            self.witness[key].0 - cells[0].0,
+                            self.witness[key].1 - cells[0].1,
+                        );
+                        // the cached twin must touch the unit
+                        let touches = outer.iter().any(|&(oy, ox)| in_unit(oy - ty, ox - tx));
+                        if touches && test(ty, tx).is_none() {
+                            found = true;
+                        }
+                    }
+                    if !found {
+                        let mut ts = std::collections::BTreeSet::new();
+                        for &(oy, ox) in &outer {
+                            for &(cy, cx) in &cells {
+                                ts.insert((oy - cy, ox - cx));
+                            }
+                        }
+                        let mut reason = vec![];
+                        for &(ty, tx) in &ts {
+                            match test(ty, tx) {
+                                None => {
+                                    found = true;
+                                    if !self.witness.is_empty() {
+                                        self.witness[key] = (cells[0].0 + ty, cells[0].1 + tx);
+                                    }
+                                    break;
+                                }
+                                Some(Some(lit)) => reason.push(lit),
+                                Some(None) => (),
+                            }
+                        }
+                        if !found {
+                            stat(7);
+                            reason.extend(self.board.reason_for_unit_and_its_boundary(&info, i));
+                            reason.sort();
+                            reason.dedup();
+                            return Some(reason);
+                        }
+                    }
+                    continue;
+                }
+                if self.use_lite {
+                    // not closed yet: the twin clauses do the pruning, the closed check decides at the end
+                    continue;
+                }
+            }
+
             let mut reason = vec![];
             let mut isok = false;
 
-            'outer: for y in 0..(height as i32) {
-                'inner: for x in 0..(width as i32) {
+            let key = cells[0].0 as usize * width + cells[0].1 as usize;
+            let cached = if self.witness.is_empty() {
+                (-1, -1)
+            } else {
+                self.witness[key]
+            };
+            let cands = std::iter::once(cached)
+                .chain((0..(height as i32)).flat_map(|y| (0..(width as i32)).map(move |x| (y, x))));
+            {
+                'inner: for (y, x) in cands {
                     let mut has_adj_potential_unit = false;
                     for &(dy, dx) in &cells {
                         let y2 = y - cells[0].0 + dy;
@@ -696,7 +1833,10 @@ impl SimpleCustomConstraint for SendaiShapeConstraint {
                     }
 
                     isok = true;
-                    break 'outer;
+                    if !self.witness.is_empty() {
+                        self.witness[key] = (y, x);
+                    }
+                    break 'inner;
                 }
             }
 
@@ -727,6 +1867,8 @@ impl SimpleCustomConstraint for SendaiShapeConstraint {
                     }
                 }
 
+                reason.sort();
+                reason.dedup();
                 return Some(reason);
             }
         }
@@ -742,6 +1884,8 @@ struct CityCountConstraint {
     decision_stack: Vec<usize>,
     adj: Vec<Vec<(usize, usize)>>, // adjacency list: (neighbor_vertex, edge_index)
     borders: Vec<Border>,
+    use_forest: bool,
+    use_cut: bool,
 }
 
 impl CityCountConstraint {
@@ -764,6 +1908,8 @@ impl CityCountConstraint {
             decision_stack: vec![],
             adj,
             borders: vec![Border::Undecided; num_edges],
+            use_forest: has_opt("forest"),
+            use_cut: has_opt("cut"),
         }
     }
 }
@@ -824,14 +1970,37 @@ impl SimpleCustomConstraint for CityCountConstraint {
     }
 
     fn find_inconsistency(&mut self) -> Option<Vec<(usize, bool)>> {
+        stat(2);
+        let t0 = std::time::Instant::now();
+        let ret = self.find_inconsistency_impl();
+        STAT[9].fetch_add(
+            t0.elapsed().as_nanos() as u64,
+            std::sync::atomic::Ordering::Relaxed,
+        );
+        if ret.is_some() {
+            stat(3);
+        }
+        ret
+    }
+}
+
+impl CityCountConstraint {
+    fn find_inconsistency_impl(&mut self) -> Option<Vec<(usize, bool)>> {
         let mut union_find = UnionFind::new(self.num_vertices);
 
         let mut num_max_components = self.num_vertices;
+        let use_forest = self.use_forest;
+        let mut forest = vec![];
         for (i, &(u, v)) in self.edges.iter().enumerate() {
             if self.borders[i] == Border::Connected {
                 if union_find.unite(u, v) {
+                    forest.push((i, false));
                     num_max_components -= 1;
                     if num_max_components < self.city_count {
+                        stat(4);
+                        if use_forest {
+                            return Some(forest);
+                        }
                         let mut reason = vec![];
                         for j in 0..self.edges.len() {
                             if self.borders[j] == Border::Connected {
@@ -845,29 +2014,31 @@ impl SimpleCustomConstraint for CityCountConstraint {
         }
 
         let mut num_min_components = 0;
-        let mut visited = vec![false; self.num_vertices];
-
-        fn dfs(u: usize, visited: &mut [bool], adj: &[Vec<(usize, usize)>], borders: &[Border]) {
-            visited[u] = true;
-            for &(v, edge_idx) in &adj[u] {
-                if borders[edge_idx] != Border::Wall && !visited[v] {
-                    dfs(v, visited, adj, borders);
-                }
-            }
-        }
+        let mut comp = vec![!0usize; self.num_vertices];
 
         for i in 0..self.num_vertices {
-            if visited[i] {
+            if comp[i] != !0 {
                 continue;
             }
+            let mut stack = vec![i];
+            comp[i] = num_min_components;
+            while let Some(u) = stack.pop() {
+                for &(v, edge_idx) in &self.adj[u] {
+                    if self.borders[edge_idx] != Border::Wall && comp[v] == !0 {
+                        comp[v] = num_min_components;
+                        stack.push(v);
+                    }
+                }
+            }
             num_min_components += 1;
-            dfs(i, &mut visited, &self.adj, &self.borders);
         }
 
         if num_min_components > self.city_count {
+            stat(5);
+            let cut_only = self.use_cut;
             let mut reason = vec![];
-            for i in 0..self.edges.len() {
-                if self.borders[i] == Border::Wall {
+            for (i, &(u, v)) in self.edges.iter().enumerate() {
+                if self.borders[i] == Border::Wall && !(cut_only && comp[u] == comp[v]) {
                     reason.push((i, true));
                 }
             }
@@ -951,6 +2122,24 @@ mod tests {
             ]),
         };
         assert_eq!(ans, expected);
+    }
+
+    #[test]
+    fn test_sendai_models_agree() {
+        let (borders, clues) = problem_for_tests();
+        let expected = solve_sendai(&borders, &clues);
+        assert!(expected.is_some());
+        for model in [SendaiModel::Original, SendaiModel::Cell, SendaiModel::City] {
+            for seed in [None, Some(1.0)] {
+                let config = SendaiConfig { model, seed };
+                let ans = solve_sendai_with_config(&borders, &clues, config);
+                assert_eq!(ans, expected, "{:?}", config);
+            }
+        }
+        for variant in 0..4 {
+            let config = SendaiConfig::from_variant(variant);
+            assert_eq!(solve_sendai_with_config(&borders, &clues, config), expected);
+        }
     }
 
     #[test]

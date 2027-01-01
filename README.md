@@ -1,4 +1,5 @@
 This fork adds Numberlink SAT and parallel cube-and-conquer solvers; see [NUMLIN-FORK.md](NUMLIN-FORK.md).
+It also adds faster models of Sendai-Miyagi that can be raced against each other; see [SENDAI-FORK.md](SENDAI-FORK.md).
 
 # cspuz_core
 CSP solver for puzzles

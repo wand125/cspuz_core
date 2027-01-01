@@ -20,7 +20,7 @@ def main():
 
     if os.path.basename(root) == "cspuz_solver_backend":
         exports = {
-            "_solve_problem", "_enumerate_answers_problem", "_malloc", "_free",
+            "_solve_problem", "_solve_problem_variant", "_enumerate_answers_problem", "_malloc", "_free",
             "_numlin_cubes", "_numlin_solve_cube", "_numlin_split_cube", "_numlin_estimate_cube",
         }
         cleaned = []

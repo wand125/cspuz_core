@@ -39,6 +39,25 @@ fn parse_penpa_edit_special_url(url: &str) -> Option<(&str, &str)> {
     Some((kind, url))
 }
 
+thread_local! {
+    static SOLVE_VARIANT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The variant requested by the current [`decode_and_solve_variant`] call (0 otherwise).
+pub(crate) fn solve_variant() -> usize {
+    SOLVE_VARIANT.with(|v| v.get())
+}
+
+/// Solves with an alternative model or random seed.  Every variant gives the same result; they
+/// differ only in speed, so that several can be run side by side (one per thread or Web Worker)
+/// and the first result taken.  Variant 0 is `decode_and_solve`.  Puzzles without variants ignore it.
+pub fn decode_and_solve_variant(url: &[u8], variant: usize) -> Result<Board, &'static str> {
+    SOLVE_VARIANT.with(|v| v.set(variant));
+    let result = decode_and_solve(url);
+    SOLVE_VARIANT.with(|v| v.set(0));
+    result
+}
+
 pub fn decode_and_solve(url: &[u8]) -> Result<Board, &'static str> {
     let url = std::str::from_utf8(url).map_err(|_| "failed to decode URL as UTF-8")?;
 
@@ -75,8 +94,13 @@ fn decode_and_enumerate(
 
 #[no_mangle]
 fn solve_problem(url: *const u8, len: usize) -> *const u8 {
+    solve_problem_variant(url, len, 0)
+}
+
+#[no_mangle]
+fn solve_problem_variant(url: *const u8, len: usize, variant: usize) -> *const u8 {
     let url = unsafe { std::slice::from_raw_parts(url, len) };
-    let result = decode_and_solve(url);
+    let result = decode_and_solve_variant(url, variant);
 
     let ret_string = match result {
         Ok(board) => {

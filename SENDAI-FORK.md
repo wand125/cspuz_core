@@ -1,0 +1,78 @@
+# Sendai-Miyagi in this fork
+
+Upstream models Sendai-Miyagi with two lazy constraints: one checks the shapes of the cities,
+one counts the cities of each prefecture. Both only report conflicts, so the SAT solver learns
+the rules of the puzzle one conflict at a time, and boards with large prefectures do not finish.
+
+This fork keeps those two constraints and adds redundant ones. The answers are the same; only
+the speed changes. `cspuz_rs_puzzles::puzzles::sendai` offers three models:
+
+| `SendaiModel` | What it adds |
+|---|---|
+| `Original` | Nothing: the model of upstream. |
+| `Cell` (default) | Constraints on cells and borders. |
+| `City` | `Cell`, plus explicit numbered cities in small prefectures. |
+
+## The redundant constraints
+
+- **Closed cities.** A city whose border is complete must have an identical city touching it.
+  For each side of the city and each translation that makes the copy touch that side, one border
+  that differs is enough to explain the conflict. Most shape conflicts are found this way, so the
+  scan of unfinished cities is skipped (`lite`).
+- **Branch points.** In a prefecture with number k, the borders form a planar graph, and
+  `T-junctions + 2 × crossings` is bounded by `2 × (k − 1 + components of the outline − 1)`.
+  A border that ends on the outline counts once. When the outline is connected there is a lower
+  bound too. A board that is one prefecture gets sharper bounds.
+- **Translations (`twin`).** For a cell c and a translation t, a variable says "the city of c,
+  moved by t, is a city too". Each cell needs one true translation, and a true translation copies
+  the four borders of the cell. The variable of (c, t) and of (c + t, −t) is the same one.
+- **Which translations are possible.** A city and its copy are disjoint, so the city meets each
+  line of direction t at most once: `|t|₁ ≤ size ≤ number of lines`. The size is bounded by the
+  prefecture: with number k at most `(n − (k − 2)) / 2` cells, unless the partner is in another
+  prefecture. A translation is dropped when the region that can hold the city, and the region
+  moved by t, do not touch.
+- **Numbered cities (`City`).** In a prefecture with a number, when the model stays small, each
+  city is a set of cells with its size, its translation and its partner as variables. This is
+  what boards with a few large cities need; on most other boards it only costs time.
+
+## Racing the models
+
+No model is the fastest on every board. `cspuz_solver_backend` therefore has variants:
+
+```rust
+pub fn decode_and_solve_variant(url: &[u8], variant: usize) -> Result<Board, &'static str>
+```
+
+and the export `solve_problem_variant(url, len, variant)` for WebAssembly. Every variant gives
+the same result. For Sendai-Miyagi, even variants are `Cell`, odd ones are `City`, and from 2 on
+they use a random seed (`variant / 2`). Other puzzles ignore the variant. A caller starts one
+thread or Web Worker per variant and takes the first result.
+
+```sh
+cargo build --release -p cspuz_solver_backend --bin sendai_check
+target/release/sendai_check --variant 1 URL
+target/release/sendai_check --race 2 URL
+```
+
+## Measurements
+
+82 published boards with the standard rules, 60 seconds each, on a 24-core Linux machine
+(a few boards at a time). The boards are not part of this repository.
+
+| Model | Solved within 60 s | Under 1 s |
+|---|---:|---:|
+| `Original` | 73 | 62 |
+| `Cell` | 79 | 77 |
+| `City` | 79 | 68 |
+| `Cell` and `City` raced | 80 | 77 |
+
+All models agree on every board that two of them solve. The two boards left are an 11×11 board
+that is a single prefecture of seven cities, and a 33×30 board with 55 prefectures.
+
+## Experiments
+
+`SENDAI_OPT` replaces the switches of the model (see the comment of `SendaiModel`),
+`SENDAI_SEED` sets the random seed, and `SENDAI_CITY_CAP` bounds the size of the numbered-city
+model. `SENDAI_INFO=1` prints the number of translation variables, and `SENDAI_EXCLUDE="H V"`
+forbids a known answer (in the format of `SENDAI_DUMP`), so that "no answer" proves it unique.
+`sendai_check` also reads `SENDAI_DUMP` and `SENDAI_STAT_AT`.

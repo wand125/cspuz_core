@@ -5,7 +5,9 @@ use cspuz_rs_puzzles::puzzles::sendai;
 
 pub fn solve(url: &str) -> Result<Board, &'static str> {
     let (borders, clues) = sendai::deserialize_problem(url).ok_or("invalid url")?;
-    let ans = sendai::solve_sendai(&borders, &clues);
+    // Variants give the same answer with another model or seed, for a portfolio of workers.
+    let config = sendai::SendaiConfig::from_variant(crate::solve_variant());
+    let ans = sendai::solve_sendai_with_config(&borders, &clues, config);
     let height = borders.vertical.len();
     let width = borders.vertical[0].len() + 1;
     let mut board = Board::new(
