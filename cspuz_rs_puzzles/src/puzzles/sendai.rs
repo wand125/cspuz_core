@@ -1283,52 +1283,76 @@ pub fn solve_sendai_with_config(
         );
     }
     if let Ok(known) = std::env::var("SENDAI_EXCLUDE") {
-        // experimental: "H V" of a known answer.  Forbid it; then "no answer" means the known answer is unique.
-        let parts: Vec<Vec<Vec<bool>>> = known
+        // experimental: "H V" of a known answer ('1' wall, '0' open, anything else ignored).  Forbid it: some
+        // listed border must differ.  Then "no answer" means every answer agrees with the listed borders.
+        let parts: Vec<Vec<Vec<char>>> = known
             .split_whitespace()
-            .map(|p| {
-                p.split('/')
-                    .map(|r| r.chars().map(|c| c == '1').collect())
-                    .collect()
-            })
+            .map(|p| p.split('/').map(|r| r.chars().collect()).collect())
             .collect();
         let mut differs = vec![];
         for y in 0..h {
             for x in 0..w {
                 if y + 1 < h {
                     let e = is_border.horizontal.at((y, x)).expr();
-                    differs.push(if parts[0][y][x] { !e } else { e });
+                    match parts[0][y][x] {
+                        '1' => differs.push(!e),
+                        '0' => differs.push(e),
+                        _ => (),
+                    }
                 }
                 if x + 1 < w {
                     let e = is_border.vertical.at((y, x)).expr();
-                    differs.push(if parts[1][y][x] { !e } else { e });
+                    match parts[1][y][x] {
+                        '1' => differs.push(!e),
+                        '0' => differs.push(e),
+                        _ => (),
+                    }
                 }
             }
         }
         solver.add_expr(any(differs));
     }
     if let Ok(known) = std::env::var("SENDAI_FIX") {
-        // experimental: "H V" of a known answer.  Assert it; the model must then accept it.
-        let parts: Vec<Vec<Vec<bool>>> = known
+        // experimental: "H V" of a known answer ('1' wall, '0' open, anything else free).  Assert it.
+        let parts: Vec<Vec<Vec<char>>> = known
             .split_whitespace()
-            .map(|p| {
-                p.split('/')
-                    .map(|r| r.chars().map(|c| c == '1').collect())
-                    .collect()
-            })
+            .map(|p| p.split('/').map(|r| r.chars().collect()).collect())
             .collect();
         for y in 0..h {
             for x in 0..w {
                 if y + 1 < h {
                     let e = is_border.horizontal.at((y, x)).expr();
-                    solver.add_expr(if parts[0][y][x] { e } else { !e });
+                    match parts[0][y][x] {
+                        '1' => solver.add_expr(e),
+                        '0' => solver.add_expr(!e),
+                        _ => (),
+                    }
                 }
                 if x + 1 < w {
                     let e = is_border.vertical.at((y, x)).expr();
-                    solver.add_expr(if parts[1][y][x] { e } else { !e });
+                    match parts[1][y][x] {
+                        '1' => solver.add_expr(e),
+                        '0' => solver.add_expr(!e),
+                        _ => (),
+                    }
                 }
             }
         }
+    }
+    if std::env::var("SENDAI_ONE").is_ok() {
+        // experimental: stop at the first answer instead of looking for what all answers share
+        return solver.solve().map(|m| {
+            let found = m.get(&is_border);
+            let wrap = |rows: Vec<Vec<bool>>| -> Vec<Vec<Option<bool>>> {
+                rows.into_iter()
+                    .map(|r| r.into_iter().map(Some).collect())
+                    .collect()
+            };
+            graph::InnerGridEdges {
+                horizontal: wrap(found.horizontal),
+                vertical: wrap(found.vertical),
+            }
+        });
     }
     solver.irrefutable_facts().map(|f| f.get(&is_border))
 }
