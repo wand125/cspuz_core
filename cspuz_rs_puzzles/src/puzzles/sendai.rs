@@ -22,6 +22,17 @@ pub static STAT: [std::sync::atomic::AtomicU64; 10] = [
     std::sync::atomic::AtomicU64::new(0),
     std::sync::atomic::AtomicU64::new(0),
 ];
+/// Sizes of the closed units that had no twin (1, 2, 3, 4, 5-8, 9-16, 17-32, 33+).
+pub static CLOSED_HIST: [std::sync::atomic::AtomicU64; 8] = [
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+];
 fn stat(i: usize) {
     STAT[i].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }
@@ -980,6 +991,29 @@ pub fn solve_sendai_with_config(
             let n: usize = twin.iter().flatten().map(|m| m.len()).sum();
             eprintln!("info: twin vars {} ({} per cell)", n, n / (h * w));
         }
+        if let Ok(spec) = std::env::var("SENDAI_CUBE") {
+            // experimental: "y,x,i;..." takes the i-th translation of the cell (y, x) and rejects the ones before
+            // it, so the cubes i = 0, 1, ... of one cell split the search without overlap.
+            for item in spec.split(';') {
+                let v: Vec<usize> = item.split(',').map(|s| s.parse().unwrap()).collect();
+                let keys: Vec<(i32, i32)> = twin[v[0]][v[1]].keys().cloned().collect();
+                eprintln!(
+                    "info: cube cell ({}, {}) has {} translations, taking {:?}",
+                    v[0],
+                    v[1],
+                    keys.len(),
+                    keys.get(v[2])
+                );
+                if v[2] >= keys.len() {
+                    solver.add_expr(FALSE);
+                    continue;
+                }
+                for key in &keys[..v[2]] {
+                    solver.add_expr(!twin[v[0]][v[1]][key].clone());
+                }
+                solver.add_expr(twin[v[0]][v[1]][&keys[v[2]]].clone());
+            }
+        }
         for y in 0..h {
             for x in 0..w {
                 for (&(ty, tx), v) in &twin[y][x] {
@@ -1018,6 +1052,140 @@ pub fn solve_sendai_with_config(
                     }
                 }
             }
+        }
+    }
+
+    if has_opt("poly") {
+        // "poly": a closed city of at most N cells is spelled out.  closed[p] <=> (every side of the placed
+        // polyomino p is a wall and every border inside it is open), and closed[p] => closed[p + t] for one of
+        // the translations t that make p + t touch p.  The lazy check finds the same thing, one city at a time.
+        let max_cells: usize = std::env::var("SENDAI_POLY")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(4);
+        let mut shapes: std::collections::BTreeSet<Vec<(i32, i32)>> =
+            std::collections::BTreeSet::new();
+        let mut frontier = vec![vec![(0i32, 0i32)]];
+        shapes.insert(frontier[0].clone());
+        for _ in 1..max_cells {
+            let mut next = vec![];
+            for shape in &frontier {
+                for &(cy, cx) in shape {
+                    for d in 0..4 {
+                        let cell = (cy + DY[d], cx + DX[d]);
+                        if shape.contains(&cell) {
+                            continue;
+                        }
+                        let mut grown = shape.clone();
+                        grown.push(cell);
+                        let my = grown.iter().map(|c| c.0).min().unwrap();
+                        let mx = grown.iter().map(|c| c.1).min().unwrap();
+                        for c in grown.iter_mut() {
+                            *c = (c.0 - my, c.1 - mx);
+                        }
+                        grown.sort();
+                        if shapes.insert(grown.clone()) {
+                            next.push(grown);
+                        }
+                    }
+                }
+            }
+            frontier = next;
+        }
+        // placements inside the board and inside one room, keyed by (shape, offset)
+        let shapes: Vec<Vec<(i32, i32)>> = shapes.into_iter().collect();
+        let fits = |shape: &[(i32, i32)], oy: i32, ox: i32| -> bool {
+            let mut room = usize::MAX;
+            for &(cy, cx) in shape {
+                let (y, x) = (cy + oy, cx + ox);
+                if y < 0 || y >= h as i32 || x < 0 || x >= w as i32 {
+                    return false;
+                }
+                let r = room_of[y as usize][x as usize];
+                if room != usize::MAX && room != r {
+                    return false;
+                }
+                room = r;
+            }
+            true
+        };
+        let mut closed: std::collections::BTreeMap<(usize, i32, i32), BoolExpr> =
+            std::collections::BTreeMap::new();
+        for (si, shape) in shapes.iter().enumerate() {
+            for oy in 0..h as i32 {
+                for ox in 0..w as i32 {
+                    if !fits(shape, oy, ox) {
+                        continue;
+                    }
+                    let mut lits: Vec<BoolExpr> = vec![];
+                    for &(cy, cx) in shape {
+                        let (y, x) = ((cy + oy) as usize, (cx + ox) as usize);
+                        for d in 0..4 {
+                            let inside = shape.contains(&(cy + DY[d], cx + DX[d]));
+                            if let Some(e) = wall(y, x, d) {
+                                if !inside {
+                                    lits.push(e);
+                                } else if d == 1 || d == 3 {
+                                    lits.push(!e);
+                                }
+                            }
+                        }
+                    }
+                    let v = solver.bool_var().expr();
+                    for lit in &lits {
+                        solver.add_expr(v.imp(lit.clone()));
+                    }
+                    solver.add_expr(any(lits.iter().map(|l| !l.clone())) | v.clone());
+                    closed.insert((si, oy, ox), v);
+                }
+            }
+        }
+        for (si, shape) in shapes.iter().enumerate() {
+            let mut ts: std::collections::BTreeSet<(i32, i32)> = std::collections::BTreeSet::new();
+            for &(ay, ax) in shape {
+                for d in 0..4 {
+                    let out = (ay + DY[d], ax + DX[d]);
+                    if shape.contains(&out) {
+                        continue;
+                    }
+                    for &(by, bx) in shape {
+                        ts.insert((out.0 - by, out.1 - bx));
+                    }
+                }
+            }
+            // a translate that overlaps the shape is not another city
+            let ts: Vec<(i32, i32)> = ts
+                .into_iter()
+                .filter(|&(ty, tx)| {
+                    !shape
+                        .iter()
+                        .any(|&(cy, cx)| shape.contains(&(cy + ty, cx + tx)))
+                })
+                .collect();
+            for oy in 0..h as i32 {
+                for ox in 0..w as i32 {
+                    let Some(v) = closed.get(&(si, oy, ox)) else {
+                        continue;
+                    };
+                    let twins: Vec<BoolExpr> = ts
+                        .iter()
+                        .filter_map(|&(ty, tx)| closed.get(&(si, oy + ty, ox + tx)).cloned())
+                        .collect();
+                    if twins.is_empty() {
+                        solver.add_expr(!v.clone());
+                    } else {
+                        solver.add_expr(v.imp(any(twins)));
+                    }
+                }
+            }
+        }
+        if std::env::var("SENDAI_INFO").is_ok() {
+            eprintln!(
+                "info: poly {} shapes up to {} cells, {} placements",
+                shapes.len(),
+                max_cells,
+                closed.len()
+            );
         }
     }
 
@@ -1138,6 +1306,29 @@ pub fn solve_sendai_with_config(
             }
         }
         solver.add_expr(any(differs));
+    }
+    if let Ok(known) = std::env::var("SENDAI_FIX") {
+        // experimental: "H V" of a known answer.  Assert it; the model must then accept it.
+        let parts: Vec<Vec<Vec<bool>>> = known
+            .split_whitespace()
+            .map(|p| {
+                p.split('/')
+                    .map(|r| r.chars().map(|c| c == '1').collect())
+                    .collect()
+            })
+            .collect();
+        for y in 0..h {
+            for x in 0..w {
+                if y + 1 < h {
+                    let e = is_border.horizontal.at((y, x)).expr();
+                    solver.add_expr(if parts[0][y][x] { e } else { !e });
+                }
+                if x + 1 < w {
+                    let e = is_border.vertical.at((y, x)).expr();
+                    solver.add_expr(if parts[1][y][x] { e } else { !e });
+                }
+            }
+        }
     }
     solver.irrefutable_facts().map(|f| f.get(&is_border))
 }
@@ -1311,15 +1502,55 @@ impl BoardManager {
         unit_id: usize,
     ) -> Vec<(usize, bool)> {
         let mut ret = vec![];
+        // "treereason": a spanning tree of the unit is enough to say that it is one unit
+        let tree = has_opt("treereason");
+        if tree {
+            let mut seen = std::collections::BTreeSet::new();
+            let first = info.units[unit_id][0];
+            seen.insert(first);
+            let mut stack = vec![first];
+            while let Some((y, x)) = stack.pop() {
+                if y > 0
+                    && self.vertical_borders[(y - 1, x)] == Border::Connected
+                    && seen.insert((y - 1, x))
+                {
+                    ret.push((self.vertical_idx(y - 1, x), false));
+                    stack.push((y - 1, x));
+                }
+                if y < self.height - 1
+                    && self.vertical_borders[(y, x)] == Border::Connected
+                    && seen.insert((y + 1, x))
+                {
+                    ret.push((self.vertical_idx(y, x), false));
+                    stack.push((y + 1, x));
+                }
+                if x > 0
+                    && self.horizontal_borders[(y, x - 1)] == Border::Connected
+                    && seen.insert((y, x - 1))
+                {
+                    ret.push((self.horizontal_idx(y, x - 1), false));
+                    stack.push((y, x - 1));
+                }
+                if x < self.width - 1
+                    && self.horizontal_borders[(y, x)] == Border::Connected
+                    && seen.insert((y, x + 1))
+                {
+                    ret.push((self.horizontal_idx(y, x), false));
+                    stack.push((y, x + 1));
+                }
+            }
+        }
 
         for &(y, x) in &info.units[unit_id] {
-            if y < self.height - 1
+            if !tree
+                && y < self.height - 1
                 && info.units.group_id[(y + 1, x)] == unit_id
                 && self.vertical_borders[(y, x)] == Border::Connected
             {
                 ret.push((self.vertical_idx(y, x), false));
             }
-            if x < self.width - 1
+            if !tree
+                && x < self.width - 1
                 && info.units.group_id[(y, x + 1)] == unit_id
                 && self.horizontal_borders[(y, x)] == Border::Connected
             {
@@ -1566,7 +1797,16 @@ impl SendaiShapeConstraint {
     fn find_inconsistency_impl(&mut self) -> Option<Vec<(usize, bool)>> {
         let height = self.board.height;
         let width = self.board.width;
-        let info = self.board.compute_board_info();
+        // with `closed` and `lite` only the closed units are examined, and they never need the potential units
+        let closed_only = self.use_closed && self.use_lite && !has_opt("slowcheck");
+        let info = if closed_only {
+            BoardInfo {
+                units: self.board.compute_connected_components(false),
+                potential_units: GroupInfo::new(Grid::new(height, width, NO_GROUP)),
+            }
+        } else {
+            self.board.compute_board_info()
+        };
 
         // no extra wall
         for y in 0..height {
@@ -1616,6 +1856,26 @@ impl SendaiShapeConstraint {
         adjacent_potential_units_flat.dedup();
 
         for i in 0..info.units.num_groups() {
+            if closed_only {
+                // skip the units that still have an open side before building anything for them
+                let open = info.units[i].iter().any(|&(y, x)| {
+                    (y > 0
+                        && info.units.group_id[(y - 1, x)] != i
+                        && self.board.vertical_borders[(y - 1, x)] != Border::Wall)
+                        || (y < height - 1
+                            && info.units.group_id[(y + 1, x)] != i
+                            && self.board.vertical_borders[(y, x)] != Border::Wall)
+                        || (x > 0
+                            && info.units.group_id[(y, x - 1)] != i
+                            && self.board.horizontal_borders[(y, x - 1)] != Border::Wall)
+                        || (x < width - 1
+                            && info.units.group_id[(y, x + 1)] != i
+                            && self.board.horizontal_borders[(y, x)] != Border::Wall)
+                });
+                if open {
+                    continue;
+                }
+            }
             let mut cells = vec![];
             let mut connections = vec![];
             let mut disconnections = vec![];
@@ -1740,6 +2000,14 @@ impl SendaiShapeConstraint {
                         }
                         if !found {
                             stat(7);
+                            let bucket = match cells.len() {
+                                1..=4 => cells.len() - 1,
+                                5..=8 => 4,
+                                9..=16 => 5,
+                                17..=32 => 6,
+                                _ => 7,
+                            };
+                            CLOSED_HIST[bucket].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                             reason.extend(self.board.reason_for_unit_and_its_boundary(&info, i));
                             reason.sort();
                             reason.dedup();

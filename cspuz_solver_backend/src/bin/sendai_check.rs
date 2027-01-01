@@ -97,8 +97,17 @@ fn main() {
 fn stats() -> String {
     use sendai::STAT;
     use std::sync::atomic::Ordering::Relaxed;
+    let hist = if std::env::var("SENDAI_INFO").is_ok() {
+        let sizes: Vec<String> = sendai::CLOSED_HIST
+            .iter()
+            .map(|v| v.load(Relaxed).to_string())
+            .collect();
+        format!(" closed_sizes[1,2,3,4,-8,-16,-32,33+]={}", sizes.join(","))
+    } else {
+        String::new()
+    };
     format!(
-        "shape={}/{} count={}/{} few={} many={} closed={}/{} shape_s={:.1} count_s={:.1}",
+        "shape={}/{} count={}/{} few={} many={} closed={}/{} shape_s={:.1} count_s={:.1}{hist}",
         STAT[1].load(Relaxed),
         STAT[0].load(Relaxed),
         STAT[3].load(Relaxed),
