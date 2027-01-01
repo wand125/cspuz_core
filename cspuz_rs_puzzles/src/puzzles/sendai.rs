@@ -949,6 +949,7 @@ pub fn solve_sendai_with_config(
         let tprune = has_opt("tprune");
         // "share": "the city of c, moved by t, is a city" and "the city of c + t, moved by -t, is a city" are one variable
         let share = has_opt("share");
+        let twin4 = has_opt("twin4");
         let line_cap = if tprune {
             translation_line_cap(h, w, room_of, has_opt("notouch"))
         } else {
@@ -1014,6 +1015,43 @@ pub fn solve_sendai_with_config(
                 solver.add_expr(twin[v[0]][v[1]][&keys[v[2]]].clone());
             }
         }
+        if let Ok(spec) = std::env::var("SENDAI_TWINSET") {
+            // experimental: "y,x:ty,tx|ty,tx;..." (or "@file" holding it) keeps only the listed translations of the
+            // cell (y, x): the city of (y, x), moved by one of them, is a city.  For the deductions of another solver.
+            let spec = match spec.strip_prefix('@') {
+                Some(file) => std::fs::read_to_string(file).unwrap(),
+                None => spec,
+            };
+            let mut cells = 0;
+            let mut removed = 0;
+            for item in spec.split(|c: char| c == ';' || c == '\n') {
+                let item = item.trim();
+                if item.is_empty() {
+                    continue;
+                }
+                let (cell, list) = item.split_once(':').unwrap();
+                let c: Vec<usize> = cell.split(',').map(|s| s.trim().parse().unwrap()).collect();
+                let allowed: std::collections::BTreeSet<(i32, i32)> = list
+                    .split('|')
+                    .filter(|s| !s.trim().is_empty())
+                    .map(|s| {
+                        let v: Vec<i32> = s.split(',').map(|s| s.trim().parse().unwrap()).collect();
+                        (v[0], v[1])
+                    })
+                    .collect();
+                cells += 1;
+                for (key, v) in &twin[c[0]][c[1]] {
+                    if !allowed.contains(key) {
+                        solver.add_expr(!v.clone());
+                        removed += 1;
+                    }
+                }
+            }
+            eprintln!(
+                "info: twinset on {} cells removes {} translations",
+                cells, removed
+            );
+        }
         for y in 0..h {
             for x in 0..w {
                 for (&(ty, tx), v) in &twin[y][x] {
@@ -1026,6 +1064,27 @@ pub fn solve_sendai_with_config(
                     for d in 0..4 {
                         let w1 = wall(y, x, d);
                         let w2 = wall(y2, x2, d);
+                        if twin4 {
+                            // "twin4": with v2 = the same translation at the neighbor, the six clauses
+                            // v -> (a <-> b), v & !a -> v2 (and the same from the neighbor) are equivalent to four
+                            if let (Some(a), Some(b)) = (&w1, &w2) {
+                                let ny = (y as i32 + DY[d]) as usize;
+                                let nx = (x as i32 + DX[d]) as usize;
+                                if let Some(v2) = twin[ny][nx].get(&(ty, tx)) {
+                                    if d == 1 || d == 3 {
+                                        solver.add_expr((v.clone() & a.clone()).imp(b.clone()));
+                                        solver.add_expr((v.clone() & !a.clone()).imp(v2.clone()));
+                                    } else {
+                                        solver.add_expr((v.clone() & b.clone()).imp(a.clone()));
+                                        solver.add_expr((v.clone() & !b.clone()).imp(v2.clone()));
+                                    }
+                                    if (DY[d], DX[d]) == (ty, tx) {
+                                        solver.add_expr(v.imp(a.clone()));
+                                    }
+                                    continue;
+                                }
+                            }
+                        }
                         match (&w1, &w2) {
                             (None, None) => (),
                             (None, Some(b)) => solver.add_expr(v.imp(b.clone())),
@@ -1765,6 +1824,19 @@ struct SendaiShapeConstraint {
     witness: Vec<(i32, i32)>,
     use_closed: bool,
     use_lite: bool,
+    // "incr": only the units touched since the last successful check are examined again.
+    use_incr: bool,
+    // also run the full check and compare (for testing `incr`)
+    incr_check: bool,
+    closed_only: bool,
+    // cells whose unit has to be examined again
+    dirty: Vec<u32>,
+    is_dirty: Vec<bool>,
+    // claims[c]: first cells of the closed units whose accepted twin covers the cell c
+    claims: Vec<Vec<u32>>,
+    mark: Vec<u32>,
+    unit_of: Vec<u32>,
+    stamp: u32,
 }
 
 impl SendaiShapeConstraint {
@@ -1778,6 +1850,36 @@ impl SendaiShapeConstraint {
             },
             use_closed: has_opt("closed"),
             use_lite: has_opt("lite"),
+            use_incr: has_opt("closed")
+                && has_opt("lite")
+                && has_opt("incr")
+                && !has_opt("slowcheck"),
+            incr_check: has_opt("incrcheck"),
+            closed_only: has_opt("closed") && has_opt("lite") && !has_opt("slowcheck"),
+            dirty: (0..(h * w) as u32).collect(),
+            is_dirty: vec![true; h * w],
+            claims: vec![vec![]; h * w],
+            mark: vec![0; h * w],
+            unit_of: vec![0; h * w],
+            stamp: 0,
+        }
+    }
+
+    fn touch(&mut self, cell: usize) {
+        if !self.is_dirty[cell] {
+            self.is_dirty[cell] = true;
+            self.dirty.push(cell as u32);
+        }
+    }
+
+    // the two cells of a border
+    fn border_cells(&self, index: usize) -> (usize, usize) {
+        let (is_vertical, y, x) = self.board.idx_to_border(index);
+        let w = self.board.width;
+        if is_vertical {
+            (y * w + x, (y + 1) * w + x)
+        } else {
+            (y * w + x, y * w + x + 1)
         }
     }
 }
@@ -1796,16 +1898,45 @@ impl SimpleCustomConstraint for SendaiShapeConstraint {
 
     fn notify(&mut self, index: usize, value: bool) {
         self.board.decide(index, value);
+        if self.use_incr {
+            let (p, q) = self.border_cells(index);
+            for c in [p, q] {
+                self.touch(c);
+                // a twin that covers the cell may not fit any more
+                let keys = std::mem::take(&mut self.claims[c]);
+                for key in keys {
+                    self.touch(key as usize);
+                }
+            }
+        }
     }
 
     fn undo(&mut self) {
+        if self.use_incr {
+            let index = *self.board.decision_stack.last().unwrap();
+            let (p, q) = self.border_cells(index);
+            self.touch(p);
+            self.touch(q);
+        }
         self.board.undo();
     }
 
     fn find_inconsistency(&mut self) -> Option<Vec<(usize, bool)>> {
         stat(0);
         let t0 = std::time::Instant::now();
-        let ret = self.find_inconsistency_impl();
+        let ret = if self.use_incr {
+            let ret = self.find_inconsistency_incr();
+            if self.incr_check {
+                let full = self.find_inconsistency_impl();
+                assert_eq!(
+                    ret, full,
+                    "incr: the incremental check differs from the full check"
+                );
+            }
+            ret
+        } else {
+            self.find_inconsistency_impl()
+        };
         STAT[8].fetch_add(
             t0.elapsed().as_nanos() as u64,
             std::sync::atomic::Ordering::Relaxed,
@@ -1818,11 +1949,297 @@ impl SimpleCustomConstraint for SendaiShapeConstraint {
 }
 
 impl SendaiShapeConstraint {
+    /// The check of `closed` + `lite`, but only for the units that may have changed: the units of the
+    /// cells whose borders were decided or undone since the last successful check, and the closed
+    /// units whose accepted twin covers such a cell.  Returns exactly what the full check returns.
+    fn find_inconsistency_incr(&mut self) -> Option<Vec<(usize, bool)>> {
+        if self.dirty.is_empty() {
+            return None;
+        }
+        let height = self.board.height;
+        let width = self.board.width;
+        let hi = height as i32;
+        let wi = width as i32;
+        self.stamp += 1;
+        let stamp = self.stamp;
+
+        // the units of the dirty cells
+        let mut units: Vec<Vec<(usize, usize)>> = vec![];
+        let mut stack = vec![];
+        for di in 0..self.dirty.len() {
+            let c = self.dirty[di] as usize;
+            if self.mark[c] == stamp {
+                continue;
+            }
+            let id = units.len() as u32;
+            let mut cells = vec![];
+            self.mark[c] = stamp;
+            self.unit_of[c] = id;
+            stack.push((c / width, c % width));
+            while let Some((y, x)) = stack.pop() {
+                cells.push((y, x));
+                let mut go = |y2: usize, x2: usize, border: Border| {
+                    let c2 = y2 * width + x2;
+                    if border == Border::Connected && self.mark[c2] != stamp {
+                        self.mark[c2] = stamp;
+                        self.unit_of[c2] = id;
+                        stack.push((y2, x2));
+                    }
+                };
+                if y > 0 {
+                    go(y - 1, x, self.board.vertical_borders[(y - 1, x)]);
+                }
+                if y < height - 1 {
+                    go(y + 1, x, self.board.vertical_borders[(y, x)]);
+                }
+                if x > 0 {
+                    go(y, x - 1, self.board.horizontal_borders[(y, x - 1)]);
+                }
+                if x < width - 1 {
+                    go(y, x + 1, self.board.horizontal_borders[(y, x)]);
+                }
+            }
+            cells.sort();
+            units.push(cells);
+        }
+        let unit_at = |s: &Self, y: usize, x: usize| -> u32 {
+            let c = y * width + x;
+            if s.mark[c] == stamp {
+                s.unit_of[c]
+            } else {
+                !0
+            }
+        };
+
+        // no extra wall (the first one in the order of the full check)
+        let mut extra: Option<(usize, usize, bool)> = None;
+        for (i, cells) in units.iter().enumerate() {
+            for &(y, x) in cells {
+                if y < height - 1
+                    && self.board.vertical_borders[(y, x)] == Border::Wall
+                    && unit_at(self, y + 1, x) == i as u32
+                {
+                    let cand = (y, x, false);
+                    if extra.map_or(true, |e| cand < e) {
+                        extra = Some(cand);
+                    }
+                }
+                if x < width - 1
+                    && self.board.horizontal_borders[(y, x)] == Border::Wall
+                    && unit_at(self, y, x + 1) == i as u32
+                {
+                    let cand = (y, x, true);
+                    if extra.map_or(true, |e| cand < e) {
+                        extra = Some(cand);
+                    }
+                }
+            }
+        }
+        if let Some((y, x, horizontal)) = extra {
+            if horizontal {
+                let mut ret = self.board.reason_for_path(y, x, y, x + 1);
+                ret.push((self.board.horizontal_idx(y, x), true));
+                return Some(ret);
+            } else {
+                let mut ret = self.board.reason_for_path(y, x, y + 1, x);
+                ret.push((self.board.vertical_idx(y, x), true));
+                return Some(ret);
+            }
+        }
+
+        let mut order: Vec<usize> = (0..units.len()).collect();
+        order.sort_by_key(|&i| units[i][0]);
+        for &i in &order {
+            let unit = &units[i];
+            let iu = i as u32;
+            let mut cells = vec![];
+            let mut connections = vec![];
+            let mut disconnections = vec![];
+            let mut open = false;
+            for &(y, x) in unit {
+                cells.push((y as i32, x as i32));
+                if y < height - 1 && unit_at(self, y + 1, x) == iu {
+                    connections.push((y as i32 * 2 + 1, x as i32 * 2));
+                }
+                if x < width - 1 && unit_at(self, y, x + 1) == iu {
+                    connections.push((y as i32 * 2, x as i32 * 2 + 1));
+                }
+                if y == 0 || self.board.vertical_borders[(y - 1, x)] == Border::Wall {
+                    disconnections.push((y as i32 * 2 - 1, x as i32 * 2));
+                } else if unit_at(self, y - 1, x) != iu {
+                    open = true;
+                }
+                if y == height - 1 || self.board.vertical_borders[(y, x)] == Border::Wall {
+                    disconnections.push((y as i32 * 2 + 1, x as i32 * 2));
+                } else if unit_at(self, y + 1, x) != iu {
+                    open = true;
+                }
+                if x == 0 || self.board.horizontal_borders[(y, x - 1)] == Border::Wall {
+                    disconnections.push((y as i32 * 2, x as i32 * 2 - 1));
+                } else if unit_at(self, y, x - 1) != iu {
+                    open = true;
+                }
+                if x == width - 1 || self.board.horizontal_borders[(y, x)] == Border::Wall {
+                    disconnections.push((y as i32 * 2, x as i32 * 2 + 1));
+                } else if unit_at(self, y, x + 1) != iu {
+                    open = true;
+                }
+                if open {
+                    break;
+                }
+            }
+            if open {
+                continue;
+            }
+            stat(6);
+            let in_unit = |s: &Self, y: i32, x: i32| {
+                0 <= y && y < hi && 0 <= x && x < wi && unit_at(s, y as usize, x as usize) == iu
+            };
+            let mut outer = vec![];
+            for &(y, x) in &cells {
+                for (dy, dx) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
+                    if !in_unit(self, y + dy, x + dx)
+                        && 0 <= y + dy
+                        && y + dy < hi
+                        && 0 <= x + dx
+                        && x + dx < wi
+                    {
+                        outer.push((y + dy, x + dx));
+                    }
+                }
+            }
+            let test = |s: &Self, ty: i32, tx: i32| -> Option<Option<(usize, bool)>> {
+                for &(cy, cx) in &cells {
+                    let (y2, x2) = (cy + ty, cx + tx);
+                    if y2 < 0 || y2 >= hi || x2 < 0 || x2 >= wi || in_unit(s, y2, x2) {
+                        return Some(None);
+                    }
+                }
+                for (list, bad) in [
+                    (&connections, Border::Wall),
+                    (&disconnections, Border::Connected),
+                ] {
+                    for &(dy, dx) in list.iter() {
+                        let (y2, x2) = (dy + ty * 2, dx + tx * 2);
+                        if y2 < 0 || y2 >= hi * 2 - 1 || x2 < 0 || x2 >= wi * 2 - 1 {
+                            continue;
+                        }
+                        let (yy, xx) = ((y2 / 2) as usize, (x2 / 2) as usize);
+                        if y2 % 2 == 1 {
+                            if s.board.vertical_borders[(yy, xx)] == bad {
+                                return Some(Some((
+                                    s.board.vertical_idx(yy, xx),
+                                    bad == Border::Wall,
+                                )));
+                            }
+                        } else if s.board.horizontal_borders[(yy, xx)] == bad {
+                            return Some(Some((
+                                s.board.horizontal_idx(yy, xx),
+                                bad == Border::Wall,
+                            )));
+                        }
+                    }
+                }
+                None
+            };
+            let key = cells[0].0 as usize * width + cells[0].1 as usize;
+            let mut found = None;
+            if !self.witness.is_empty() && self.witness[key] != (-1, -1) {
+                let (ty, tx) = (
+                    self.witness[key].0 - cells[0].0,
+                    self.witness[key].1 - cells[0].1,
+                );
+                let touches = outer
+                    .iter()
+                    .any(|&(oy, ox)| in_unit(self, oy - ty, ox - tx));
+                if touches && test(self, ty, tx).is_none() {
+                    found = Some((ty, tx));
+                }
+            }
+            let mut reason = vec![];
+            if found.is_none() {
+                let mut ts = std::collections::BTreeSet::new();
+                for &(oy, ox) in &outer {
+                    for &(cy, cx) in &cells {
+                        ts.insert((oy - cy, ox - cx));
+                    }
+                }
+                for &(ty, tx) in &ts {
+                    match test(self, ty, tx) {
+                        None => {
+                            found = Some((ty, tx));
+                            break;
+                        }
+                        Some(Some(lit)) => reason.push(lit),
+                        Some(None) => (),
+                    }
+                }
+            }
+            match found {
+                Some((ty, tx)) => {
+                    if !self.witness.is_empty() {
+                        self.witness[key] = (cells[0].0 + ty, cells[0].1 + tx);
+                    }
+                    for &(cy, cx) in &cells {
+                        let c2 = (cy + ty) as usize * width + (cx + tx) as usize;
+                        if !self.claims[c2].contains(&(key as u32)) {
+                            self.claims[c2].push(key as u32);
+                        }
+                    }
+                }
+                None => {
+                    stat(7);
+                    let bucket = match cells.len() {
+                        1..=4 => cells.len() - 1,
+                        5..=8 => 4,
+                        9..=16 => 5,
+                        17..=32 => 6,
+                        _ => 7,
+                    };
+                    CLOSED_HIST[bucket].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    for &(y, x) in unit {
+                        if y < height - 1
+                            && self.board.vertical_borders[(y, x)] == Border::Connected
+                        {
+                            reason.push((self.board.vertical_idx(y, x), false));
+                        }
+                        if x < width - 1
+                            && self.board.horizontal_borders[(y, x)] == Border::Connected
+                        {
+                            reason.push((self.board.horizontal_idx(y, x), false));
+                        }
+                        if y > 0 && self.board.vertical_borders[(y - 1, x)] == Border::Wall {
+                            reason.push((self.board.vertical_idx(y - 1, x), true));
+                        }
+                        if x > 0 && self.board.horizontal_borders[(y, x - 1)] == Border::Wall {
+                            reason.push((self.board.horizontal_idx(y, x - 1), true));
+                        }
+                        if y < height - 1 && self.board.vertical_borders[(y, x)] == Border::Wall {
+                            reason.push((self.board.vertical_idx(y, x), true));
+                        }
+                        if x < width - 1 && self.board.horizontal_borders[(y, x)] == Border::Wall {
+                            reason.push((self.board.horizontal_idx(y, x), true));
+                        }
+                    }
+                    reason.sort();
+                    reason.dedup();
+                    return Some(reason);
+                }
+            }
+        }
+
+        for &c in &self.dirty {
+            self.is_dirty[c as usize] = false;
+        }
+        self.dirty.clear();
+        None
+    }
+
     fn find_inconsistency_impl(&mut self) -> Option<Vec<(usize, bool)>> {
         let height = self.board.height;
         let width = self.board.width;
         // with `closed` and `lite` only the closed units are examined, and they never need the potential units
-        let closed_only = self.use_closed && self.use_lite && !has_opt("slowcheck");
+        let closed_only = self.closed_only;
         let info = if closed_only {
             BoardInfo {
                 units: self.board.compute_connected_components(false),
