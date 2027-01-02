@@ -40,6 +40,18 @@ the speed changes. `cspuz_rs_puzzles::puzzles::sendai` offers three models:
   city is a set of cells with its size, its translation and its partner as variables. This is
   what boards with a few large cities need; on most other boards it only costs time.
 
+- **A pair of large cities, found before the search (`prep`).** Take a prefecture with number k
+  whose area is more than k times the largest city the prefectures around it can hold. Its cities
+  cannot all have their partner outside, so at least two of them are larger than any city around
+  it, and at most k − 2 are small. A small prefecture enclosed in it needs partners in it for its
+  cities without a partner of their own, and those are small. So the step lists every way to
+  divide the enclosed prefectures (12 cells or fewer) and to place those partners. When each of
+  them uses k − 2 cities, the rest is exactly two cities S and S + t, and for a given t there is
+  at most one S: along each line of direction t the cells alternate between S and S + t, so a
+  run of odd length rules t out. The borders common to all the candidates are fixed, and with 64
+  candidates or fewer one of them is chosen by a variable. If some division leaves three or more
+  cities, or there are too many to list, the step concludes nothing. Both models use it.
+
 ## Racing the models
 
 No model is the fastest on every board. `cspuz_solver_backend` therefore has variants:
@@ -67,12 +79,18 @@ target/release/sendai_check --race 2 URL
 | Model | Solved within 60 s | Under 1 s |
 |---|---:|---:|
 | `Original` | 73 | 62 |
-| `Cell` | 79 | 77 |
-| `City` | 79 | 68 |
-| `Cell` and `City` raced | 80 | 77 |
+| `Cell` | 80 | 80 |
+| `City` | 79 | 69 |
 
 All models agree on every board that two of them solve. The two boards left are an 11×11 board
 that is a single prefecture of seven cities, and a 33×30 board with 55 prefectures.
+
+Before `prep`, `Cell` solved 79 boards and only the race of the two models reached 80: a 12×12
+board with a prefecture of 132 cells and four cities took `Cell` about a minute and `City` about
+ten seconds. `prep` leaves one candidate there out of 614 and fixes every border, so the board
+takes 0.02 s, and `Cell` alone solves the 80 boards in 2.4 s in total. It is the only one of the
+82 boards where the step completes. On 200,000 random small boards the answers with and without
+the step are the same (`test_sendai_prep_random_long`).
 
 ## Experiments
 

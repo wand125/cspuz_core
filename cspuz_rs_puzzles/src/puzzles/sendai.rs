@@ -41,6 +41,11 @@ thread_local! {
     /// The switches of the model being built on this thread (see [`SendaiModel`]).
     static OPTIONS: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
 }
+thread_local! {
+    /// (prefectures the "prep" step finished, candidates it found, those with 3 or more cities) since the thread started, for tests
+    static PREP_STAT: std::cell::Cell<(usize, usize, usize)> =
+        const { std::cell::Cell::new((0, 0, 0)) };
+}
 fn has_opt(name: &str) -> bool {
     OPTIONS.with(|o| o.borrow().split(',').any(|s| s == name))
 }
@@ -66,6 +71,10 @@ fn has_opt(name: &str) -> bool {
 /// - `area`: upper bounds of the city sizes.
 /// - `city`, `size`, `pair`: for small prefectures with a number, cities as explicit numbered sets,
 ///   with their sizes and partners.
+/// - `prep`: before the search, in a prefecture too large for cities with a twin outside, list every
+///   way to divide the small prefectures enclosed in it and to place their twins; when that leaves
+///   exactly two cities, they are S and S + t, found without search.  The borders common to all the
+///   candidates are fixed.  Nothing is concluded when the list cannot be completed.
 /// - Not used by any model, kept for experiments (they did not pay off in general): `ctouch`,
 ///   `poly`, `treereason`, `twin4`, `tcount`, `tline`, `tpref`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -85,10 +94,10 @@ impl SendaiModel {
         match self {
             SendaiModel::Original => "",
             SendaiModel::Cell => {
-                "noverify,forest,cut,witness,twin,closed,tj,tjx,lite,tprune,share,area,incr"
+                "noverify,forest,cut,witness,twin,closed,tj,tjx,lite,tprune,share,area,incr,prep"
             }
             SendaiModel::City => {
-                "noverify,euler,eulerhi,forest,cut,witness,twin,closed,tj,tjx,area,city,size,pair"
+                "noverify,euler,eulerhi,forest,cut,witness,twin,closed,tj,tjx,area,city,size,pair,prep"
             }
         }
     }
@@ -119,6 +128,440 @@ impl SendaiConfig {
             },
         }
     }
+}
+
+/// The result of [`prep_translated_pair`]: every way to divide a prefecture and the small prefectures
+/// enclosed in it that passes the necessary conditions looked at.
+struct PairPrep {
+    /// per candidate: the city of every cell (-1 outside the prefectures looked at)
+    candidates: Vec<Vec<i32>>,
+    leaves: usize,
+}
+
+/// A city as its cells (y, x), sorted.
+type PrepCity = Vec<(i32, i32)>;
+
+/// All the ways to divide `cells` into exactly `c` connected cities (`None` if there are too many).
+fn prep_room_partitions(
+    cells: &[(usize, usize)],
+    c: usize,
+    limit: usize,
+) -> Option<Vec<Vec<PrepCity>>> {
+    let n = cells.len();
+    let mut nb = vec![vec![]; n];
+    for i in 0..n {
+        for j in 0..n {
+            if cells[i].0.abs_diff(cells[j].0) + cells[i].1.abs_diff(cells[j].1) == 1 {
+                nb[i].push(j);
+            }
+        }
+    }
+    let mut res = vec![];
+    let mut label = vec![0usize; n];
+    let mut visited = 0usize;
+    // restricted growth strings: label[i] <= 1 + max(label[..i])
+    #[allow(clippy::too_many_arguments)]
+    fn rec(
+        i: usize,
+        used: usize,
+        c: usize,
+        label: &mut Vec<usize>,
+        nb: &[Vec<usize>],
+        cells: &[(usize, usize)],
+        res: &mut Vec<Vec<PrepCity>>,
+        visited: &mut usize,
+        limit: usize,
+    ) -> bool {
+        let n = cells.len();
+        *visited += 1;
+        if *visited > limit {
+            return false;
+        }
+        if i == n {
+            if used != c {
+                return true;
+            }
+            let mut seen = vec![false; n];
+            for s in 0..n {
+                if seen[s] {
+                    continue;
+                }
+                // the first cell of a label must reach every cell of the label
+                let mut stack = vec![s];
+                seen[s] = true;
+                while let Some(v) = stack.pop() {
+                    for &u in &nb[v] {
+                        if !seen[u] && label[u] == label[s] {
+                            seen[u] = true;
+                            stack.push(u);
+                        }
+                    }
+                }
+                if (0..n).any(|v| label[v] == label[s] && !seen[v]) {
+                    return true;
+                }
+            }
+            let mut cities = vec![vec![]; c];
+            for v in 0..n {
+                cities[label[v]].push((cells[v].0 as i32, cells[v].1 as i32));
+            }
+            for city in cities.iter_mut() {
+                city.sort();
+            }
+            res.push(cities);
+            return true;
+        }
+        if used + (n - i) < c {
+            return true;
+        }
+        for l in 0..=used.min(c - 1) {
+            label[i] = l;
+            if !rec(
+                i + 1,
+                used.max(l + 1),
+                c,
+                label,
+                nb,
+                cells,
+                res,
+                visited,
+                limit,
+            ) {
+                return false;
+            }
+        }
+        true
+    }
+    if rec(
+        0,
+        0,
+        c,
+        &mut label,
+        &nb,
+        cells,
+        &mut res,
+        &mut visited,
+        limit,
+    ) {
+        Some(res)
+    } else {
+        None
+    }
+}
+
+/// `b` is `a` moved by a translation, and they share an edge (both sorted).
+fn prep_adjacent_translate(a: &[(i32, i32)], b: &[(i32, i32)]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let t = (b[0].0 - a[0].0, b[0].1 - a[0].1);
+    if !a.iter().zip(b).all(|(p, q)| (p.0 + t.0, p.1 + t.1) == *q) {
+        return false;
+    }
+    a.iter().any(|&(y, x)| {
+        [(1, 0), (-1, 0), (0, 1), (0, -1)]
+            .iter()
+            .any(|&(dy, dx)| b.binary_search(&(y + dy, x + dx)).is_ok())
+    })
+}
+
+struct PrepCtx<'a> {
+    h: usize,
+    w: usize,
+    p: usize,
+    k: usize,
+    room_of: &'a [Vec<usize>],
+    p_cells: &'a [(usize, usize)],
+    /// per enclosed prefecture: its divisions, as (cities, the cities without a twin inside it)
+    enclosed: Vec<Vec<(Vec<PrepCity>, Vec<usize>)>>,
+    placements: std::collections::BTreeMap<PrepCity, Vec<Vec<usize>>>,
+    chosen: Vec<usize>,
+    d: Vec<Vec<usize>>,
+    occ: Vec<bool>,
+    leaves: usize,
+    leaf_limit: usize,
+    aborted: bool,
+    candidates: Vec<Vec<i32>>,
+}
+
+impl PrepCtx<'_> {
+    /// The copies of `city` inside the prefecture p that share an edge with it.
+    fn placements_of(&mut self, city: &[(i32, i32)]) -> Vec<Vec<usize>> {
+        if let Some(v) = self.placements.get(city) {
+            return v.clone();
+        }
+        let (hi, wi) = (self.h as i32, self.w as i32);
+        let mut res = vec![];
+        for ty in (1 - hi)..hi {
+            for tx in (1 - wi)..wi {
+                if (ty, tx) == (0, 0) {
+                    continue;
+                }
+                let inside = city.iter().all(|&(y, x)| {
+                    let (y2, x2) = (y + ty, x + tx);
+                    0 <= y2
+                        && y2 < hi
+                        && 0 <= x2
+                        && x2 < wi
+                        && self.room_of[y2 as usize][x2 as usize] == self.p
+                });
+                if !inside {
+                    continue;
+                }
+                let moved: Vec<(i32, i32)> = city.iter().map(|&(y, x)| (y + ty, x + tx)).collect();
+                if prep_adjacent_translate(city, &moved) {
+                    res.push(
+                        moved
+                            .iter()
+                            .map(|&(y, x)| y as usize * self.w + x as usize)
+                            .collect(),
+                    );
+                }
+            }
+        }
+        self.placements.insert(city.to_vec(), res.clone());
+        res
+    }
+
+    fn rec_room(&mut self, ri: usize) {
+        if self.aborted {
+            return;
+        }
+        if ri == self.enclosed.len() {
+            self.leaf();
+            return;
+        }
+        for pi in 0..self.enclosed[ri].len() {
+            self.chosen.push(pi);
+            self.rec_city(ri, pi, 0);
+            self.chosen.pop();
+            if self.aborted {
+                return;
+            }
+        }
+    }
+
+    fn rec_city(&mut self, ri: usize, pi: usize, ni: usize) {
+        if self.aborted {
+            return;
+        }
+        if ni == self.enclosed[ri][pi].1.len() {
+            self.rec_room(ri + 1);
+            return;
+        }
+        let city = self.enclosed[ri][pi].0[self.enclosed[ri][pi].1[ni]].clone();
+        for pl in self.placements_of(&city) {
+            if self.d.contains(&pl) {
+                // two cities sharing one twin
+                self.rec_city(ri, pi, ni + 1);
+            } else if self.d.len() + 2 < self.k && pl.iter().all(|&c| !self.occ[c]) {
+                for &c in &pl {
+                    self.occ[c] = true;
+                }
+                self.d.push(pl.clone());
+                self.rec_city(ri, pi, ni + 1);
+                self.d.pop();
+                for &c in &pl {
+                    self.occ[c] = false;
+                }
+            }
+            if self.aborted {
+                return;
+            }
+        }
+    }
+
+    fn leaf(&mut self) {
+        self.leaves += 1;
+        if self.leaves > self.leaf_limit || self.d.len() + 2 < self.k {
+            // too many, or three or more cities are left: this method cannot finish the prefecture
+            self.aborted = true;
+            return;
+        }
+        let (h, w) = (self.h, self.w);
+        let (hi, wi) = (h as i32, w as i32);
+        let mut rest = vec![false; h * w];
+        let mut rest_cells = vec![];
+        for &(y, x) in self.p_cells {
+            if !self.occ[y * w + x] {
+                rest[y * w + x] = true;
+                rest_cells.push((y as i32, x as i32));
+            }
+        }
+        let at = |v: &Vec<bool>, y: i32, x: i32| {
+            0 <= y && y < hi && 0 <= x && x < wi && v[y as usize * w + x as usize]
+        };
+        for ty in 0..hi {
+            for tx in (1 - wi)..wi {
+                if ty == 0 && tx <= 0 {
+                    continue;
+                }
+                // every cell needs the cell before or after it on its line
+                if rest_cells
+                    .iter()
+                    .any(|&(y, x)| !at(&rest, y + ty, x + tx) && !at(&rest, y - ty, x - tx))
+                {
+                    continue;
+                }
+                // on every line {c + m t} the cells go S, S + t, S, S + t, ...
+                let mut in_s = vec![false; h * w];
+                let mut ok = true;
+                'lines: for &(y, x) in &rest_cells {
+                    if at(&rest, y - ty, x - tx) {
+                        continue;
+                    }
+                    let (mut cy, mut cx) = (y, x);
+                    let mut len = 0;
+                    while at(&rest, cy, cx) {
+                        if len % 2 == 0 {
+                            in_s[cy as usize * w + cx as usize] = true;
+                        }
+                        len += 1;
+                        cy += ty;
+                        cx += tx;
+                    }
+                    if len % 2 == 1 {
+                        ok = false;
+                        break 'lines;
+                    }
+                }
+                if !ok {
+                    continue;
+                }
+                let s_cells: Vec<(i32, i32)> = rest_cells
+                    .iter()
+                    .cloned()
+                    .filter(|&(y, x)| in_s[y as usize * w + x as usize])
+                    .collect();
+                // S is connected and touches S + t
+                let mut seen = vec![false; h * w];
+                let mut stack = vec![s_cells[0]];
+                seen[s_cells[0].0 as usize * w + s_cells[0].1 as usize] = true;
+                let mut cnt = 0;
+                let mut touch = false;
+                while let Some((y, x)) = stack.pop() {
+                    cnt += 1;
+                    for (dy, dx) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                        let (y2, x2) = (y + dy, x + dx);
+                        if at(&in_s, y2, x2) {
+                            if !seen[y2 as usize * w + x2 as usize] {
+                                seen[y2 as usize * w + x2 as usize] = true;
+                                stack.push((y2, x2));
+                            }
+                        } else if at(&rest, y2, x2) {
+                            touch = true;
+                        }
+                    }
+                }
+                if cnt != s_cells.len() || !touch {
+                    continue;
+                }
+                let mut ids = vec![-1i32; h * w];
+                let mut next = 0;
+                for (ri, &pi) in self.chosen.iter().enumerate() {
+                    for city in &self.enclosed[ri][pi].0 {
+                        for &(y, x) in city {
+                            ids[y as usize * w + x as usize] = next;
+                        }
+                        next += 1;
+                    }
+                }
+                for pl in &self.d {
+                    for &c in pl {
+                        ids[c] = next;
+                    }
+                    next += 1;
+                }
+                for &(y, x) in &rest_cells {
+                    let c = y as usize * w + x as usize;
+                    ids[c] = if in_s[c] { next } else { next + 1 };
+                }
+                self.candidates.push(ids);
+            }
+        }
+    }
+}
+
+/// "prep" (Astra): a prefecture p with k cities that is too large for cities with a twin outside
+/// (n > k * the largest city around it) holds at least two cities larger than any city around it,
+/// twins of each other or of a third one.  A small prefecture enclosed in p needs twins in p for its
+/// cities without a twin inside it, and those are small cities of p.  When every way to divide the
+/// enclosed prefectures uses up k - 2 cities of p, the rest of p is exactly two cities S and S + t,
+/// and for each t there is at most one such S (walk along the lines {c + m t}).
+/// Returns every division of p and the enclosed prefectures found this way, or `None` when the
+/// method does not apply or was cut off (then nothing may be concluded).
+#[allow(clippy::too_many_arguments)]
+fn prep_translated_pair(
+    h: usize,
+    w: usize,
+    rooms: &[Vec<(usize, usize)>],
+    room_of: &[Vec<usize>],
+    clues: &[Option<i32>],
+    adj: &[std::collections::BTreeSet<usize>],
+    max_size: &[i32],
+    p: usize,
+) -> Option<PairPrep> {
+    let k = match clues[p] {
+        Some(c) if c >= 2 => c as usize,
+        _ => return None,
+    };
+    let n = rooms[p].len();
+    let u = adj[p].iter().map(|&q| max_size[q]).max().unwrap_or(0) as usize;
+    if n <= k * u {
+        return None;
+    }
+    let mut enclosed = vec![];
+    for &q in &adj[p] {
+        let c = match clues[q] {
+            Some(c) if c >= 1 && c as usize <= rooms[q].len() => c as usize,
+            _ => continue,
+        };
+        if adj[q].len() != 1 || rooms[q].len() > 12 {
+            continue;
+        }
+        let parts = match prep_room_partitions(&rooms[q], c, 3_000_000) {
+            Some(parts) => parts,
+            None => continue,
+        };
+        let parts = parts
+            .into_iter()
+            .map(|cities| {
+                let need = (0..cities.len())
+                    .filter(|&i| {
+                        !(0..cities.len())
+                            .any(|j| j != i && prep_adjacent_translate(&cities[i], &cities[j]))
+                    })
+                    .collect::<Vec<_>>();
+                (cities, need)
+            })
+            .collect::<Vec<_>>();
+        enclosed.push(parts);
+    }
+    let mut ctx = PrepCtx {
+        h,
+        w,
+        p,
+        k,
+        room_of,
+        p_cells: &rooms[p],
+        enclosed,
+        placements: std::collections::BTreeMap::new(),
+        chosen: vec![],
+        d: vec![],
+        occ: vec![false; h * w],
+        leaves: 0,
+        leaf_limit: 200_000,
+        aborted: false,
+        candidates: vec![],
+    };
+    ctx.rec_room(0);
+    if ctx.aborted {
+        return None;
+    }
+    Some(PairPrep {
+        candidates: ctx.candidates,
+        leaves: ctx.leaves,
+    })
 }
 
 /// For each translation t and cell c: an upper bound of the size of a city containing c whose twin is the city
@@ -220,15 +663,25 @@ pub fn solve_sendai_with_config(
     clues: &[Option<i32>],
     config: SendaiConfig,
 ) -> Option<graph::BoolInnerGridEdgesIrrefutableFacts> {
-    let (h, w) = borders.base_shape();
-    BUILD_START.with(|_| ());
     let options =
         std::env::var("SENDAI_OPT").unwrap_or_else(|_| config.model.options().to_string());
-    OPTIONS.with(|o| *o.borrow_mut() = options);
+    solve_sendai_with_options(borders, clues, &options, config.seed)
+}
+
+/// Solves with the given switches (see [`SendaiModel`]).
+fn solve_sendai_with_options(
+    borders: &graph::InnerGridEdges<Vec<Vec<bool>>>,
+    clues: &[Option<i32>],
+    options: &str,
+    seed: Option<f64>,
+) -> Option<graph::BoolInnerGridEdgesIrrefutableFacts> {
+    let (h, w) = borders.base_shape();
+    BUILD_START.with(|_| ());
+    OPTIONS.with(|o| *o.borrow_mut() = options.to_string());
     let seed = std::env::var("SENDAI_SEED")
         .ok()
         .and_then(|v| v.parse::<f64>().ok())
-        .or(config.seed);
+        .or(seed);
 
     let mut solver = match seed {
         Some(seed) => Solver::with_config(cspuz_rs::solver::Config {
@@ -546,6 +999,83 @@ pub fn solve_sendai_with_config(
             }
             if !updated {
                 break;
+            }
+        }
+    }
+
+    if has_opt("prep") {
+        for p in 0..rooms.len() {
+            let start = std::time::Instant::now();
+            let res = match prep_translated_pair(h, w, rooms, room_of, clues, &adj, &max_size, p) {
+                Some(res) => res,
+                None => continue,
+            };
+            let cands = &res.candidates;
+            let mut fixed = 0;
+            PREP_STAT.with(|c| {
+                c.set((
+                    c.get().0 + 1,
+                    c.get().1 + cands.len(),
+                    c.get().2 + (clues[p].unwrap() >= 3) as usize,
+                ))
+            });
+            if cands.is_empty() {
+                solver.add_expr(FALSE);
+            } else {
+                let sels: Vec<BoolExpr> = if cands.len() > 1 && cands.len() <= 64 {
+                    (0..cands.len()).map(|_| solver.bool_var().expr()).collect()
+                } else {
+                    vec![]
+                };
+                if !sels.is_empty() {
+                    solver.add_expr(any(sels.clone()));
+                }
+                for y in 0..h {
+                    for x in 0..w {
+                        for (dy, dx) in [(1, 0), (0, 1)] {
+                            let (y2, x2) = (y + dy, x + dx);
+                            if y2 >= h
+                                || x2 >= w
+                                || room_of[y][x] != room_of[y2][x2]
+                                || cands[0][y * w + x] < 0
+                            {
+                                continue;
+                            }
+                            let e = if dy == 1 {
+                                is_border.horizontal.at((y, x)).expr()
+                            } else {
+                                is_border.vertical.at((y, x)).expr()
+                            };
+                            let walls: Vec<bool> = cands
+                                .iter()
+                                .map(|ids| ids[y * w + x] != ids[y2 * w + x2])
+                                .collect();
+                            if walls.iter().all(|&b| b == walls[0]) {
+                                solver.add_expr(if walls[0] { e } else { !e });
+                                fixed += 1;
+                            } else {
+                                for (sel, &b) in sels.iter().zip(&walls) {
+                                    solver.add_expr(sel.imp(if b {
+                                        e.clone()
+                                    } else {
+                                        !e.clone()
+                                    }));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if std::env::var("SENDAI_INFO").is_ok() {
+                eprintln!(
+                    "info: prep room of {} cells, {} cities: {} leaves, {} candidates, {} borders fixed, {:.4}s",
+                    rooms[p].len(),
+                    clues[p].unwrap(),
+                    res.leaves,
+                    cands.len(),
+                    fixed,
+                    start.elapsed().as_secs_f64()
+                );
             }
         }
     }
@@ -3140,6 +3670,124 @@ mod tests {
             let config = SendaiConfig::from_variant(variant);
             assert_eq!(solve_sendai_with_config(&borders, &clues, config), expected);
         }
+    }
+
+    /// Random small boards with prefectures enclosed in a large one: the answers with and without
+    /// the "prep" step are the same.  Returns the number of boards with an answer on which the
+    /// step was completed.
+    fn prep_random(boards: usize, seed: u64) -> usize {
+        let mut state = 0x9e3779b97f4a7c15u64 ^ (seed.wrapping_mul(0x2545f4914f6cdd1d));
+        let mut rnd = move |n: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % n as u64) as usize
+        };
+        let cell = "noverify,forest,cut,witness,twin,closed,tj,tjx,lite,tprune,share,area,incr";
+        let (mut tried, mut applied, mut applied_some, mut some, mut unique, mut applied_unique) =
+            (0, 0, 0, 0, 0, 0);
+        let (mut big, mut big_some, mut big_unique) = (0, 0, 0);
+        let mut cand_hist = std::collections::BTreeMap::new();
+        while tried < boards {
+            let h = 3 + rnd(4);
+            let w = 3 + rnd(4);
+            let mut region = vec![vec![0usize; w]; h];
+            let m = rnd(3);
+            for r in 1..=m {
+                let size = 1 + rnd(5);
+                let (mut y, mut x) = (rnd(h), rnd(w));
+                for _ in 0..size {
+                    if region[y][x] == 0 {
+                        region[y][x] = r;
+                    }
+                    match rnd(4) {
+                        0 if y + 1 < h => y += 1,
+                        1 if y > 0 => y -= 1,
+                        2 if x + 1 < w => x += 1,
+                        3 if x > 0 => x -= 1,
+                        _ => (),
+                    }
+                }
+            }
+            let borders = graph::InnerGridEdges {
+                horizontal: (0..h - 1)
+                    .map(|y| (0..w).map(|x| region[y][x] != region[y + 1][x]).collect())
+                    .collect::<Vec<Vec<bool>>>(),
+                vertical: (0..h)
+                    .map(|y| {
+                        (0..w - 1)
+                            .map(|x| region[y][x] != region[y][x + 1])
+                            .collect()
+                    })
+                    .collect::<Vec<Vec<bool>>>(),
+            };
+            let partition = graph::borders_to_room_partition(&borders);
+            let clues: Vec<Option<i32>> = partition
+                .rooms
+                .iter()
+                .map(|room| {
+                    let (y, x) = room[0];
+                    if region[y][x] == 0 {
+                        Some(2 + [0, 0, 1, 1, 2, 2, 3][rnd(7)])
+                    } else if rnd(10) == 0 {
+                        None
+                    } else {
+                        Some(1 + rnd(room.len().min(3)) as i32)
+                    }
+                })
+                .collect();
+            tried += 1;
+            let expected = solve_sendai_with_options(&borders, &clues, cell, None);
+            let before = PREP_STAT.with(|c| c.get());
+            let ans = solve_sendai_with_options(&borders, &clues, &format!("{cell},prep"), None);
+            let after = PREP_STAT.with(|c| c.get());
+            assert_eq!(ans, expected, "{:?} {:?}", region, clues);
+            let is_unique = expected.as_ref().is_some_and(|a| {
+                a.horizontal
+                    .iter()
+                    .chain(a.vertical.iter())
+                    .flatten()
+                    .all(|v| v.is_some())
+            });
+            some += expected.is_some() as usize;
+            unique += is_unique as usize;
+            if after.0 > before.0 {
+                applied += 1;
+                applied_some += expected.is_some() as usize;
+                applied_unique += is_unique as usize;
+                *cand_hist.entry((after.1 - before.1).min(20)).or_insert(0) += 1;
+                if after.2 > before.2 {
+                    big += 1;
+                    big_some += expected.is_some() as usize;
+                    big_unique += is_unique as usize;
+                }
+            }
+        }
+        eprintln!(
+            "prep random: {tried} boards, {some} with answers ({unique} unique); prep finished on {applied} ({applied_some} with answers, {applied_unique} unique), with 3 or more cities {big} ({big_some}, {big_unique}); candidates {cand_hist:?}"
+        );
+        applied_some
+    }
+
+    #[test]
+    fn test_sendai_prep_random() {
+        assert!(prep_random(150, 0) > 0);
+    }
+
+    /// `SENDAI_PREP_BOARDS` boards (default 20000) from the seed `SENDAI_PREP_SEED` (default 1).
+    #[test]
+    #[ignore]
+    fn test_sendai_prep_random_long() {
+        let get = |name: &str, default: u64| {
+            std::env::var(name)
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(default)
+        };
+        prep_random(
+            get("SENDAI_PREP_BOARDS", 20000) as usize,
+            get("SENDAI_PREP_SEED", 1),
+        );
     }
 
     #[test]
